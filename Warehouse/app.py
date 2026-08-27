@@ -8,6 +8,8 @@ st.set_page_config(
     layout="wide",
 )
 
+MIN_TRAIN_IMAGES = 10
+
 # ---------- ธีมสีแดง-ขาว (CSS) ----------
 st.markdown(
     """
@@ -72,6 +74,13 @@ st.markdown(
         color: #d10000 !important;
         border: 1px solid #d10000 !important;
     }
+    .danger-zone {
+        border: 1px solid #d10000;
+        border-radius: 8px;
+        padding: 12px;
+        margin-top: 10px;
+        background-color: #fff5f5;
+    }
     </style>
     """,
     unsafe_allow_html=True,
@@ -89,6 +98,7 @@ if "products" not in st.session_state:
                 "จำนวนในคลัง": 120,
                 "จำนวนวางขายหน้าร้าน": 30,
                 "ขายออกไปแล้ว": 45,
+                "รูปเทรนโมเดล": [],
             },
             {
                 "รหัสสินค้า": "P002",
@@ -98,6 +108,7 @@ if "products" not in st.session_state:
                 "จำนวนในคลัง": 80,
                 "จำนวนวางขายหน้าร้าน": 20,
                 "ขายออกไปแล้ว": 33,
+                "รูปเทรนโมเดล": [],
             },
             {
                 "รหัสสินค้า": "P003",
@@ -107,19 +118,17 @@ if "products" not in st.session_state:
                 "จำนวนในคลัง": 60,
                 "จำนวนวางขายหน้าร้าน": 15,
                 "ขายออกไปแล้ว": 12,
+                "รูปเทรนโมเดล": [],
             },
         ]
     )
 
 if "edit_code" not in st.session_state:
     st.session_state.edit_code = None
-if "confirm_delete_code" not in st.session_state:
-    st.session_state.confirm_delete_code = None
 
 
 # ---------- ฟังก์ชันช่วย ----------
-def get_image_value(uploaded_file, url_text, fallback=None):
-    """คืนค่ารูปภาพ: ไฟล์ที่อัปโหลด (bytes) มาก่อน ถ้าไม่มีใช้ URL ถ้าไม่มีอีกใช้ค่าเดิม"""
+def get_single_image_value(uploaded_file, url_text, fallback=None):
     if uploaded_file is not None:
         return uploaded_file.getvalue()
     if url_text:
@@ -145,7 +154,7 @@ def add_product_dialog():
     st.write("รูปภาพสินค้า")
     upload = st.file_uploader("อัปโหลดรูปภาพ", type=["png", "jpg", "jpeg", "webp"], key="add_upload")
     url = st.text_input("หรือวางลิงก์รูปภาพ (URL)", key="add_url")
-    preview = get_image_value(upload, url)
+    preview = get_single_image_value(upload, url)
     if preview is not None:
         st.image(preview, width=80)
 
@@ -168,12 +177,15 @@ def add_product_dialog():
             else:
                 new_row = {
                     "รหัสสินค้า": code.strip(),
-                    "รูปภาพ": get_image_value(upload, url, fallback="https://via.placeholder.com/60x60.png?text=No+Image"),
+                    "รูปภาพ": get_single_image_value(
+                        upload, url, fallback="https://via.placeholder.com/60x60.png?text=No+Image"
+                    ),
                     "ชื่อสินค้า": name.strip(),
                     "รายละเอียด": detail.strip(),
                     "จำนวนในคลัง": int(stock),
                     "จำนวนวางขายหน้าร้าน": int(display_qty),
                     "ขายออกไปแล้ว": int(sold),
+                    "รูปเทรนโมเดล": [],
                 }
                 st.session_state.products = pd.concat(
                     [st.session_state.products, pd.DataFrame([new_row])], ignore_index=True
@@ -185,29 +197,23 @@ def add_product_dialog():
             st.rerun()
 
 
-# ---------- ป็อปอัป: แก้ไขสินค้า ----------
+# ---------- ป็อปอัป: แก้ไขสินค้า (รวมอัปโหลดรูปเทรนโมเดล + ลบสินค้า) ----------
 @st.dialog("✏️ แก้ไขสินค้า")
 def edit_product_dialog(code):
     df = st.session_state.products
-    row = df[df["รหัสสินค้า"] == code]
-    if row.empty:
+    match = df[df["รหัสสินค้า"] == code]
+    if match.empty:
         st.error("ไม่พบสินค้านี้ในระบบแล้ว")
         if st.button("ปิด"):
             st.session_state.edit_code = None
             st.rerun()
         return
 
-    row = row.iloc[0]
+    row = match.iloc[0]
 
     new_code = st.text_input("รหัสสินค้า *", value=row["รหัสสินค้า"])
     name = st.text_input("ชื่อสินค้า *", value=row["ชื่อสินค้า"])
     detail = st.text_area("รายละเอียด", value=row["รายละเอียด"])
-
-    st.write("รูปภาพสินค้าปัจจุบัน")
-    if row["รูปภาพ"] is not None:
-        st.image(row["รูปภาพ"], width=80)
-    upload = st.file_uploader("เปลี่ยนรูปภาพ (อัปโหลดใหม่)", type=["png", "jpg", "jpeg", "webp"], key="edit_upload")
-    url = st.text_input("หรือวางลิงก์รูปภาพใหม่ (URL)", key="edit_url")
 
     c1, c2, c3 = st.columns(3)
     with c1:
@@ -219,6 +225,43 @@ def edit_product_dialog(code):
     with c3:
         sold = st.number_input("ขายออกไปแล้ว", min_value=0, step=1, value=int(row["ขายออกไปแล้ว"]))
 
+    st.markdown("---")
+    st.write("**รูปภาพสำหรับเทรนโมเดล AI**")
+    st.caption(
+        "ให้พนักงานร้านถ่ายรูปสินค้าจากมือถือ/กล้อง แล้วอัปโหลดเข้ามาที่นี่ "
+        f"ต้องมีอย่างน้อย {MIN_TRAIN_IMAGES} รูปต่อสินค้า เพื่อนำไปอัปเดตโมเดลจดจำสินค้า"
+    )
+
+    existing_train_images = row["รูปเทรนโมเดล"] if isinstance(row["รูปเทรนโมเดล"], list) else []
+    if existing_train_images:
+        st.caption(f"ตอนนี้มีรูปเทรนอยู่แล้ว {len(existing_train_images)} รูป")
+        preview_cols = st.columns(6)
+        for i, img in enumerate(existing_train_images[:6]):
+            with preview_cols[i % 6]:
+                st.image(img, width=55)
+    else:
+        st.caption("ยังไม่มีรูปเทรนโมเดลสำหรับสินค้านี้")
+
+    train_uploads = st.file_uploader(
+        f"อัปโหลดรูปภาพชุดใหม่ (อย่างน้อย {MIN_TRAIN_IMAGES} รูป — อัปโหลดแล้วจะแทนที่ชุดเดิม)",
+        type=["png", "jpg", "jpeg", "webp"],
+        accept_multiple_files=True,
+        key="edit_train_images",
+    )
+
+    if train_uploads:
+        st.caption(f"เลือกไว้ {len(train_uploads)} รูป")
+        if len(train_uploads) < MIN_TRAIN_IMAGES:
+            st.warning(
+                f"ต้องอัปโหลดอย่างน้อย {MIN_TRAIN_IMAGES} รูป (ตอนนี้มี {len(train_uploads)} รูป) "
+                "ระบบจะยังไม่บันทึกรูปชุดนี้จนกว่าจะครบจำนวน"
+            )
+        else:
+            preview_cols2 = st.columns(6)
+            for i, img in enumerate(train_uploads[:6]):
+                with preview_cols2[i % 6]:
+                    st.image(img, width=55)
+
     st.write("")
     b1, b2 = st.columns(2)
     with b1:
@@ -227,6 +270,8 @@ def edit_product_dialog(code):
                 st.error("กรุณากรอกรหัสสินค้าและชื่อสินค้า")
             elif code_exists(new_code.strip(), exclude_code=code):
                 st.error("รหัสสินค้านี้ถูกใช้แล้ว กรุณาใช้รหัสอื่น")
+            elif train_uploads and len(train_uploads) < MIN_TRAIN_IMAGES:
+                st.error(f"กรุณาอัปโหลดรูปเทรนโมเดลอย่างน้อย {MIN_TRAIN_IMAGES} รูป หรือเว้นว่างไว้เพื่อไม่เปลี่ยนแปลง")
             else:
                 idx = df.index[df["รหัสสินค้า"] == code][0]
                 st.session_state.products.loc[idx, "รหัสสินค้า"] = new_code.strip()
@@ -235,8 +280,12 @@ def edit_product_dialog(code):
                 st.session_state.products.loc[idx, "จำนวนในคลัง"] = int(stock)
                 st.session_state.products.loc[idx, "จำนวนวางขายหน้าร้าน"] = int(display_qty)
                 st.session_state.products.loc[idx, "ขายออกไปแล้ว"] = int(sold)
-                img_val = get_image_value(upload, url, fallback=row["รูปภาพ"])
-                st.session_state.products.at[idx, "รูปภาพ"] = img_val
+
+                if train_uploads and len(train_uploads) >= MIN_TRAIN_IMAGES:
+                    image_bytes_list = [f.getvalue() for f in train_uploads]
+                    st.session_state.products.at[idx, "รูปเทรนโมเดล"] = image_bytes_list
+                    st.session_state.products.at[idx, "รูปภาพ"] = image_bytes_list[0]
+
                 st.session_state.edit_code = None
                 st.toast("บันทึกการแก้ไขเรียบร้อยแล้ว", icon="✅")
                 st.rerun()
@@ -245,24 +294,18 @@ def edit_product_dialog(code):
             st.session_state.edit_code = None
             st.rerun()
 
-
-# ---------- ป็อปอัป: ยืนยันการลบ ----------
-@st.dialog("🗑️ ยืนยันการลบสินค้า")
-def confirm_delete_dialog(code):
-    st.write(f"ต้องการลบสินค้ารหัส **{code}** ใช่หรือไม่?")
-    b1, b2 = st.columns(2)
-    with b1:
-        if st.button("ลบสินค้า", use_container_width=True, type="primary"):
-            st.session_state.products = st.session_state.products[
-                st.session_state.products["รหัสสินค้า"] != code
-            ].reset_index(drop=True)
-            st.session_state.confirm_delete_code = None
-            st.toast(f"ลบสินค้า {code} แล้ว", icon="🗑️")
-            st.rerun()
-    with b2:
-        if st.button("ยกเลิก", use_container_width=True):
-            st.session_state.confirm_delete_code = None
-            st.rerun()
+    # ---------- โซนลบสินค้า ----------
+    st.markdown('<div class="danger-zone">', unsafe_allow_html=True)
+    st.write("⚠️ **โซนอันตราย**")
+    confirm_del = st.checkbox("ฉันต้องการลบสินค้านี้ออกจากระบบถาวร", key=f"confirm_del_{code}")
+    if st.button("🗑️ ลบสินค้านี้", use_container_width=True, disabled=not confirm_del):
+        st.session_state.products = st.session_state.products[
+            st.session_state.products["รหัสสินค้า"] != code
+        ].reset_index(drop=True)
+        st.session_state.edit_code = None
+        st.toast(f"ลบสินค้า {code} แล้ว", icon="🗑️")
+        st.rerun()
+    st.markdown("</div>", unsafe_allow_html=True)
 
 
 df = st.session_state.products
@@ -295,13 +338,11 @@ with col3:
 st.write("")
 
 # ---------- ช่องค้นหาสินค้า ----------
-search_term = st.text_input("🔍 ค้นหาสินค้า (รหัส, ชื่อ หรือ รายละเอียด)", "")
+search_term = st.text_input("🔍 ค้นหาสินค้า (รหัส หรือ ชื่อสินค้า)", "")
 
 if search_term:
-    mask = (
-        df["รหัสสินค้า"].str.contains(search_term, case=False, na=False)
-        | df["ชื่อสินค้า"].str.contains(search_term, case=False, na=False)
-        | df["รายละเอียด"].str.contains(search_term, case=False, na=False)
+    mask = df["รหัสสินค้า"].str.contains(search_term, case=False, na=False) | df["ชื่อสินค้า"].str.contains(
+        search_term, case=False, na=False
     )
     filtered_df = df[mask]
 else:
@@ -309,12 +350,9 @@ else:
 
 st.write("")
 
-# ---------- ตารางสต็อกสินค้า (แบบ custom เพื่อใส่ปุ่มแก้ไข/ลบ) ----------
-col_widths = [0.5, 1, 1, 1.6, 2.4, 1, 1.2, 1.2, 0.7, 0.7]
-headers = [
-    "ลำดับ", "รหัสสินค้า", "รูปภาพ", "ชื่อสินค้า", "รายละเอียด",
-    "ในคลัง", "วางขายหน้าร้าน", "ขายออกไปแล้ว", "แก้ไข", "ลบ",
-]
+# ---------- ตารางสต็อกสินค้า ----------
+col_widths = [0.5, 1, 1, 2.2, 1, 1, 1, 0.7]
+headers = ["ลำดับ", "รหัส", "รูป", "ชื่อสินค้า", "ในคลัง", "หน้าร้าน", "ขายแล้ว", "แก้ไข"]
 
 header_cols = st.columns(col_widths)
 for c, h in zip(header_cols, headers):
@@ -331,15 +369,11 @@ else:
             if row["รูปภาพ"] is not None:
                 st.image(row["รูปภาพ"], width=50)
         cols[3].write(row["ชื่อสินค้า"])
-        cols[4].write(row["รายละเอียด"])
-        cols[5].write(int(row["จำนวนในคลัง"]))
-        cols[6].write(int(row["จำนวนวางขายหน้าร้าน"]))
-        cols[7].write(int(row["ขายออกไปแล้ว"]))
-        if cols[8].button("✏️", key=f"edit_{row['รหัสสินค้า']}"):
+        cols[4].write(int(row["จำนวนในคลัง"]))
+        cols[5].write(int(row["จำนวนวางขายหน้าร้าน"]))
+        cols[6].write(int(row["ขายออกไปแล้ว"]))
+        if cols[7].button("✏️", key=f"edit_{row['รหัสสินค้า']}"):
             st.session_state.edit_code = row["รหัสสินค้า"]
-            st.rerun()
-        if cols[9].button("🗑️", key=f"del_{row['รหัสสินค้า']}"):
-            st.session_state.confirm_delete_code = row["รหัสสินค้า"]
             st.rerun()
 
 # ---------- ปุ่มเพิ่มรายการ (ชิดขวาใต้ตาราง สีแดง) ----------
@@ -348,12 +382,8 @@ spacer, btn_col = st.columns([5, 1.3])
 with btn_col:
     if st.button("➕ เพิ่มรายการ", use_container_width=True, type="primary"):
         st.session_state.edit_code = None
-        st.session_state.confirm_delete_code = None
         add_product_dialog()
 
-# ---------- เปิดป็อปอัปตาม state (กรณีกดปุ่มแก้ไข/ลบในตารางแล้ว rerun) ----------
+# ---------- เปิดป็อปอัปแก้ไขตาม state (กรณีกดปุ่มแก้ไขในตารางแล้ว rerun) ----------
 if st.session_state.edit_code is not None:
     edit_product_dialog(st.session_state.edit_code)
-
-if st.session_state.confirm_delete_code is not None:
-    confirm_delete_dialog(st.session_state.confirm_delete_code)
