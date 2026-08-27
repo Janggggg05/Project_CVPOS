@@ -1,14 +1,9 @@
 import streamlit as st
 import pandas as pd
 
-# ---------- ตั้งค่าหน้าเว็บ ----------
-st.set_page_config(
-    page_title="จัดการคลังสินค้า",
-    page_icon="📦",
-    layout="wide",
-)
-
 # ---------- ธีมสีแดง-ขาว ----------
+# หมายเหตุ: ไม่เรียก st.set_page_config() ที่นี่ เพราะเรียกไว้ครั้งเดียวใน app.py แล้ว
+# (เรียกซ้ำในหน้าย่อยจะทำให้ Streamlit ขึ้น error ทันที)
 st.markdown(
     """
     <style>
@@ -88,39 +83,9 @@ st.markdown(
 
 
 # ---------- state เริ่มต้น ----------
-if "products" not in st.session_state:
-    st.session_state.products = pd.DataFrame(
-        [
-            {
-                "รหัสสินค้า": "P001",
-                "รูปภาพ": "https://via.placeholder.com/60x60.png?text=P001",
-                "ชื่อสินค้า": "เสื้อยืดสีขาว",
-                "รายละเอียด": "เสื้อยืดคอกลม ผ้าคอตตอน 100%",
-                "จำนวนในคลัง": 120,
-                "จำนวนวางขายหน้าร้าน": 30,
-                "ขายออกไปแล้ว": 45,
-            },
-            {
-                "รหัสสินค้า": "P002",
-                "รูปภาพ": "https://via.placeholder.com/60x60.png?text=P002",
-                "ชื่อสินค้า": "กางเกงยีนส์",
-                "รายละเอียด": "กางเกงยีนส์ทรงขาตรง สีน้ำเงินเข้ม",
-                "จำนวนในคลัง": 80,
-                "จำนวนวางขายหน้าร้าน": 20,
-                "ขายออกไปแล้ว": 33,
-            },
-            {
-                "รหัสสินค้า": "P003",
-                "รูปภาพ": "https://via.placeholder.com/60x60.png?text=P003",
-                "ชื่อสินค้า": "หมวกแก๊ป",
-                "รายละเอียด": "หมวกแก๊ปปรับขนาดได้ สีแดง",
-                "จำนวนในคลัง": 60,
-                "จำนวนวางขายหน้าร้าน": 15,
-                "ขายออกไปแล้ว": 12,
-            },
-        ]
-    )
-
+# หมายเหตุ: ไม่สร้าง st.session_state.products ที่นี่แล้ว เพราะ app.py สร้างไว้ให้
+# ก่อนเรียกหน้านี้เสมอ (แหล่งข้อมูลกลางเดียว รวม "ราคาขาย" ด้วย
+# เพื่อให้ตรงกับ schema ที่ store.py และ sales.py ใช้ - ป้องกัน KeyError: 'ราคาขาย')
 if "edit_code" not in st.session_state:
     st.session_state.edit_code = None
 
@@ -185,8 +150,8 @@ def add_product_dialog():
     if preview is not None:
         st.image(preview, width=80)
 
-    # จำนวนสินค้า
-    c1, c2 = st.columns(2)
+    # จำนวนสินค้า และ ราคาขาย
+    c1, c2, c3 = st.columns(3)
 
     with c1:
         stock = st.number_input(
@@ -202,6 +167,14 @@ def add_product_dialog():
             min_value=0,
             step=1,
             value=0
+        )
+
+    with c3:
+        price = st.number_input(
+            "ราคาขาย (บาท)",
+            min_value=0.0,
+            step=1.0,
+            value=0.0
         )
 
     st.write("")
@@ -249,6 +222,8 @@ def add_product_dialog():
 
                     # เก็บไว้สำหรับระบบขายในอนาคต
                     "ขายออกไปแล้ว": 0,
+
+                    "ราคาขาย": float(price),
                 }
 
                 st.session_state.products = pd.concat(
@@ -339,9 +314,9 @@ def edit_product_dialog(code):
         key="edit_url"
     )
 
-    # ---------- จำนวนสินค้า ----------
+    # ---------- จำนวนสินค้า และ ราคาขาย ----------
 
-    c1, c2 = st.columns(2)
+    c1, c2, c3 = st.columns(3)
 
     with c1:
 
@@ -359,6 +334,15 @@ def edit_product_dialog(code):
             min_value=0,
             step=1,
             value=int(row["จำนวนวางขายหน้าร้าน"])
+        )
+
+    with c3:
+
+        price = st.number_input(
+            "ราคาขาย (บาท)",
+            min_value=0.0,
+            step=1.0,
+            value=float(row["ราคาขาย"])
         )
 
     st.info(
@@ -424,6 +408,11 @@ def edit_product_dialog(code):
                     idx,
                     "จำนวนวางขายหน้าร้าน"
                 ] = int(display_qty)
+
+                st.session_state.products.loc[
+                    idx,
+                    "ราคาขาย"
+                ] = float(price)
 
                 # ---------- รูปภาพ ----------
 
