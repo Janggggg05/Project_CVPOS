@@ -1,0 +1,533 @@
+import streamlit as st
+import pandas as pd
+import matplotlib.pyplot as plt
+from io import BytesIO
+
+# =========================================================
+# ตั้งค่าหน้าเว็บ
+# =========================================================
+
+st.set_page_config(
+    page_title="รายงานยอดขาย",
+    page_icon="📊",
+    layout="wide",
+)
+
+# =========================================================
+# ธีมสีเหลือง-ขาว
+# =========================================================
+
+st.markdown(
+    """
+    <style>
+
+    .stApp {
+        background-color: #ffffff;
+    }
+
+    /* หัวข้อหลัก */
+    .main-title {
+        background-color: #f2c300;
+        color: #000000;
+        padding: 18px 24px;
+        border-radius: 10px;
+        text-align: center;
+        font-size: 30px;
+        font-weight: 700;
+        margin-bottom: 20px;
+    }
+
+    /* การ์ดสรุป */
+    .metric-card {
+        background-color: #ffffff;
+        border: 2px solid #f2c300;
+        border-radius: 12px;
+        padding: 18px;
+        text-align: center;
+        box-shadow: 0 2px 6px rgba(242, 195, 0, 0.15);
+    }
+
+    .metric-card h3 {
+        color: #b38b00;
+        margin: 0 0 8px 0;
+        font-size: 16px;
+        font-weight: 600;
+    }
+
+    .metric-card p {
+        color: #000000;
+        margin: 0;
+        font-size: 28px;
+        font-weight: 800;
+    }
+
+    /* หัวตาราง */
+    .row-header {
+        background-color: #f2c300;
+        color: #000000;
+        padding: 8px 4px;
+        border-radius: 6px;
+        font-weight: 600;
+        text-align: center;
+    }
+
+    /* โพเดียม */
+    .podium-card {
+        background-color: #ffffff;
+        border: 2px solid #f2c300;
+        border-radius: 14px;
+        padding: 20px;
+        text-align: center;
+        min-height: 180px;
+    }
+
+    .podium-rank {
+        font-size: 42px;
+        font-weight: 800;
+    }
+
+    .podium-name {
+        font-size: 20px;
+        font-weight: 700;
+        margin-top: 8px;
+    }
+
+    .podium-value {
+        font-size: 16px;
+        margin-top: 8px;
+    }
+
+    /* ปุ่ม */
+    .stButton > button {
+        background-color: #f2c300;
+        color: #000000;
+        border-radius: 8px;
+        border: none;
+        font-weight: 700;
+    }
+
+    .stButton > button:hover {
+        background-color: #d9ad00;
+        color: #000000;
+    }
+
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
+# =========================================================
+# ข้อมูลตัวอย่าง
+# =========================================================
+# ภายหลังจะเปลี่ยนเป็นข้อมูลจาก MySQL
+#
+# 1 แถว = สินค้าหนึ่งรายการที่ขาย
+# =========================================================
+
+sales_data = pd.DataFrame(
+    [
+        {
+            "รหัสสินค้า": "P001",
+            "ชื่อสินค้า": "เสื้อยืดสีขาว",
+            "ราคาขาย": 199,
+            "จำนวนขาย": 120,
+        },
+        {
+            "รหัสสินค้า": "P002",
+            "ชื่อสินค้า": "กางเกงยีนส์",
+            "ราคาขาย": 399,
+            "จำนวนขาย": 85,
+        },
+        {
+            "รหัสสินค้า": "P003",
+            "ชื่อสินค้า": "หมวกแก๊ป",
+            "ราคาขาย": 159,
+            "จำนวนขาย": 72,
+        },
+        {
+            "รหัสสินค้า": "P004",
+            "ชื่อสินค้า": "กระเป๋าผ้า",
+            "ราคาขาย": 249,
+            "จำนวนขาย": 58,
+        },
+        {
+            "รหัสสินค้า": "P005",
+            "ชื่อสินค้า": "รองเท้าผ้าใบ",
+            "ราคาขาย": 799,
+            "จำนวนขาย": 45,
+        },
+        {
+            "รหัสสินค้า": "P006",
+            "ชื่อสินค้า": "เสื้อแจ็กเก็ต",
+            "ราคาขาย": 899,
+            "จำนวนขาย": 32,
+        },
+    ]
+)
+
+# =========================================================
+# คำนวณยอดขาย
+# =========================================================
+
+sales_data["ยอดขาย"] = (
+    sales_data["ราคาขาย"]
+    * sales_data["จำนวนขาย"]
+)
+
+# เรียงจากยอดขายสูงสุด
+ranking_df = sales_data.sort_values(
+    "ยอดขาย",
+    ascending=False
+).reset_index(drop=True)
+
+# =========================================================
+# หัวข้อ
+# =========================================================
+
+st.markdown(
+    '<div class="main-title">📊 รายงานยอดขาย</div>',
+    unsafe_allow_html=True,
+)
+
+# =========================================================
+# การ์ดสรุป
+# =========================================================
+
+total_sales = int(
+    sales_data["ยอดขาย"].sum()
+)
+
+total_items = int(
+    sales_data["จำนวนขาย"].sum()
+)
+
+total_products = len(
+    sales_data
+)
+
+average_sales = (
+    total_sales / total_products
+    if total_products > 0
+    else 0
+)
+
+col1, col2, col3, col4 = st.columns(4)
+
+with col1:
+    st.markdown(
+        f"""
+        <div class="metric-card">
+            <h3>ยอดขายรวม</h3>
+            <p>฿{total_sales:,.2f}</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+with col2:
+    st.markdown(
+        f"""
+        <div class="metric-card">
+            <h3>จำนวนสินค้าที่ขาย</h3>
+            <p>{total_items:,}</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+with col3:
+    st.markdown(
+        f"""
+        <div class="metric-card">
+            <h3>จำนวนสินค้าที่ขายได้</h3>
+            <p>{total_products:,}</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+with col4:
+    st.markdown(
+        f"""
+        <div class="metric-card">
+            <h3>ยอดขายเฉลี่ย / สินค้า</h3>
+            <p>฿{average_sales:,.2f}</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+st.write("")
+
+# =========================================================
+# TOP 3
+# =========================================================
+
+st.subheader("🏆 สินค้าขายดีอันดับ 1–3")
+
+top3 = ranking_df.head(3)
+
+# จัดลำดับการแสดงผลให้เป็น
+# อันดับ 2 | อันดับ 1 | อันดับ 3
+podium_order = [1, 0, 2]
+
+podium_cols = st.columns(3)
+
+medals = ["🥇", "🥈", "🥉"]
+
+for col, index in zip(
+    podium_cols,
+    podium_order
+):
+
+    if index >= len(top3):
+        continue
+
+    row = top3.iloc[index]
+
+    rank = index + 1
+
+    with col:
+
+        st.markdown(
+            f"""
+            <div class="podium-card">
+
+                <div class="podium-rank">
+                    {medals[rank - 1]}
+                </div>
+
+                <div class="podium-name">
+                    {row["ชื่อสินค้า"]}
+                </div>
+
+                <div>
+                    รหัส {row["รหัสสินค้า"]}
+                </div>
+
+                <div class="podium-value">
+                    ขายได้ {int(row["จำนวนขาย"]):,} ชิ้น
+                </div>
+
+                <div class="podium-value">
+                    ยอดขาย ฿{row["ยอดขาย"]:,.2f}
+                </div>
+
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+st.write("")
+
+# =========================================================
+# ตัวกรอง
+# =========================================================
+
+st.subheader("🔎 เปรียบเทียบสินค้า")
+
+filter_col1, filter_col2 = st.columns(2)
+
+with filter_col1:
+
+    selected_products = st.multiselect(
+        "เลือกสินค้าเพื่อเปรียบเทียบ",
+        options=sales_data["ชื่อสินค้า"].tolist(),
+        default=sales_data["ชื่อสินค้า"].tolist(),
+    )
+
+with filter_col2:
+
+    compare_by = st.selectbox(
+        "เปรียบเทียบตาม",
+        [
+            "ยอดขาย",
+            "จำนวนขาย",
+            "ราคาขาย",
+        ],
+    )
+
+compare_df = sales_data[
+    sales_data["ชื่อสินค้า"].isin(selected_products)
+].copy()
+
+# =========================================================
+# กราฟเปรียบเทียบ
+# =========================================================
+
+if not compare_df.empty:
+
+    st.subheader("📈 กราฟเปรียบเทียบ")
+
+    fig, ax = plt.subplots(
+        figsize=(10, 5)
+    )
+
+    ax.bar(
+        compare_df["ชื่อสินค้า"],
+        compare_df[compare_by],
+    )
+
+    ax.set_title(
+        f"เปรียบเทียบสินค้า : {compare_by}"
+    )
+
+    ax.set_ylabel(
+        compare_by
+    )
+
+    plt.xticks(
+        rotation=30,
+        ha="right"
+    )
+
+    plt.tight_layout()
+
+    st.pyplot(fig)
+
+else:
+
+    st.info(
+        "กรุณาเลือกสินค้าอย่างน้อย 1 รายการ"
+    )
+
+# =========================================================
+# ตารางรายละเอียด
+# =========================================================
+
+st.subheader("📋 รายละเอียดการขาย")
+
+display_df = compare_df[
+    [
+        "รหัสสินค้า",
+        "ชื่อสินค้า",
+        "ราคาขาย",
+        "จำนวนขาย",
+        "ยอดขาย",
+    ]
+].copy()
+
+display_df["ราคาขาย"] = display_df[
+    "ราคาขาย"
+].apply(
+    lambda x: f"฿{x:,.2f}"
+)
+
+display_df["ยอดขาย"] = display_df[
+    "ยอดขาย"
+].apply(
+    lambda x: f"฿{x:,.2f}"
+)
+
+st.dataframe(
+    display_df,
+    use_container_width=True,
+    hide_index=True,
+)
+
+# =========================================================
+# อันดับสินค้าทั้งหมด
+# =========================================================
+
+st.subheader("🏅 อันดับสินค้าตามยอดขาย")
+
+ranking_display = ranking_df[
+    [
+        "รหัสสินค้า",
+        "ชื่อสินค้า",
+        "ราคาขาย",
+        "จำนวนขาย",
+        "ยอดขาย",
+    ]
+].copy()
+
+ranking_display.insert(
+    0,
+    "อันดับ",
+    range(
+        1,
+        len(ranking_display) + 1
+    )
+)
+
+ranking_display["ราคาขาย"] = ranking_display[
+    "ราคาขาย"
+].apply(
+    lambda x: f"฿{x:,.2f}"
+)
+
+ranking_display["ยอดขาย"] = ranking_display[
+    "ยอดขาย"
+].apply(
+    lambda x: f"฿{x:,.2f}"
+)
+
+st.dataframe(
+    ranking_display,
+    use_container_width=True,
+    hide_index=True,
+)
+
+# =========================================================
+# ดาวน์โหลดรายงาน
+# =========================================================
+
+st.markdown("---")
+
+st.subheader("📄 ดาวน์โหลดรายงาน")
+
+st.write(
+    "สามารถดาวน์โหลดข้อมูลยอดขายเพื่อนำไปอ่าน วิเคราะห์ "
+    "หรือจัดทำเอกสารต่อได้"
+)
+
+# ---------- CSV ----------
+
+csv_data = ranking_df.to_csv(
+    index=False
+).encode("utf-8-sig")
+
+# ---------- Excel ----------
+
+excel_buffer = BytesIO()
+
+with pd.ExcelWriter(
+    excel_buffer,
+    engine="openpyxl"
+) as writer:
+
+    ranking_df.to_excel(
+        writer,
+        index=False,
+        sheet_name="รายงานยอดขาย"
+    )
+
+    top3.to_excel(
+        writer,
+        index=False,
+        sheet_name="Top 3"
+    )
+
+excel_data = excel_buffer.getvalue()
+
+download_col1, download_col2 = st.columns(2)
+
+with download_col1:
+
+    st.download_button(
+        label="📥 ดาวน์โหลด CSV",
+        data=csv_data,
+        file_name="sales_report.csv",
+        mime="text/csv",
+        use_container_width=True,
+    )
+
+with download_col2:
+
+    st.download_button(
+        label="📊 ดาวน์โหลด Excel",
+        data=excel_data,
+        file_name="sales_report.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        use_container_width=True,
+    )
