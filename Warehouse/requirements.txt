@@ -3,3 +3,6 @@ streamlit-cookies-manager
 bcrypt
 python-dotenv
 mysql-connector-python
+pandas
+openpyxl
+matplotlib
