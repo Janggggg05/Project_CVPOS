@@ -476,3 +476,126 @@ def delete_product_db(code: str):
 
     finally:
         conn.close()
+
+def update_storefront_quantity_db(
+    product_id: str,
+    new_quantity: int,
+):
+    """
+    เปลี่ยนจำนวนสินค้าที่วางขายหน้าร้าน
+    และปรับจำนวนในคลังตามส่วนต่าง
+
+    เช่น
+    คลัง 20 / หน้าร้าน 5
+    เปลี่ยนเป็นหน้าร้าน 8
+    -> คลัง 17 / หน้าร้าน 8
+
+    เปลี่ยนกลับเป็นหน้าร้าน 3
+    -> คลัง 22 / หน้าร้าน 3
+    """
+
+    if new_quantity < 0:
+        return False, "จำนวนหน้าร้านต้องไม่ติดลบ"
+
+    conn = get_connection()
+
+    if conn is None:
+        return False, "เชื่อมต่อฐานข้อมูลไม่สำเร็จ"
+
+    try:
+        cursor = conn.cursor()
+
+        cursor.execute(
+            """
+            SELECT
+                p.stock_quantity,
+                COALESCE(
+                    sp.display_quantity,
+                    0
+                ) AS display_quantity
+            FROM products p
+            LEFT JOIN storefront_products sp
+                ON sp.product_id = p.product_id
+            WHERE p.product_id = %s
+            FOR UPDATE
+            """,
+            (product_id,),
+        )
+
+        row = cursor.fetchone()
+
+        if row is None:
+            return False, "ไม่พบสินค้านี้ในระบบ"
+
+        stock_quantity = int(row[0] or 0)
+        current_quantity = int(row[1] or 0)
+
+        difference = new_quantity - current_quantity
+
+        # เพิ่มของไปหน้าร้าน
+        if difference > 0:
+
+            if difference > stock_quantity:
+                return (
+                    False,
+                    f"สินค้าในคลังไม่พอ "
+                    f"(มีเหลือ {stock_quantity} ชิ้น)"
+                )
+
+            new_stock = (
+                stock_quantity - difference
+            )
+
+        # เอาของกลับเข้าคลัง
+        else:
+
+            new_stock = (
+                stock_quantity
+                + abs(difference)
+            )
+
+        # ต้องมีรายการหน้าร้านก่อน
+        cursor.execute(
+            """
+            INSERT INTO storefront_products
+                (
+                    product_id,
+                    display_quantity
+                )
+            VALUES (%s, %s)
+            ON DUPLICATE KEY UPDATE
+                display_quantity = VALUES(display_quantity)
+            """,
+            (
+                product_id,
+                new_quantity,
+            ),
+        )
+
+        cursor.execute(
+            """
+            UPDATE products
+            SET stock_quantity = %s
+            WHERE product_id = %s
+            """,
+            (
+                new_stock,
+                product_id,
+            ),
+        )
+
+        conn.commit()
+
+        cursor.close()
+
+        return True, None
+
+    except Error as e:
+
+        conn.rollback()
+
+        return False, str(e)
+
+    finally:
+
+        conn.close()
