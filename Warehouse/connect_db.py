@@ -2,12 +2,17 @@ import streamlit as st
 import mysql.connector
 from mysql.connector import Error
 
+
 DB_CONFIG = {
     "host": st.secrets["DB_HOST"],
-    "user": st.secrets["DB_USER"],
+    "port": int(st.secrets["DB_PORT"]),
+    "user": st.secrets["DB_USERNAME"],
     "password": st.secrets["DB_PASSWORD"],
-    "database": st.secrets["DB_NAME"],
+    "database": st.secrets["DB_DATABASE"],
+    "ssl_verify_cert": True,
+    "ssl_verify_identity": True,
 }
+
 
 def get_connection():
     try:
@@ -17,6 +22,6 @@ def get_connection():
             return connection
 
     except Error as e:
-        st.error(f"Database connection error: {e}")
+        print(f"Database connection error: {e}")
 
     return None
