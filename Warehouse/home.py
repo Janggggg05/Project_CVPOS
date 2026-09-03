@@ -279,9 +279,17 @@ def edit_product_dialog(code):
     row = df[df["รหัสสินค้า"] == code]
 
     if row.empty:
+
+        st.error(
+            "ไม่พบสินค้านี้ในระบบแล้ว"
+        )
+
         if st.button("ปิด"):
+
             st.session_state.edit_code = None
+
             st.rerun()
+
         return
 
     row = row.iloc[0]
@@ -650,12 +658,6 @@ for c, h in zip(
 # ---------- ข้อมูล ----------
 
 if filtered_df.empty:
-
-    st.info(
-        "ไม่พบสินค้าที่ตรงกับคำค้นหา"
-    )
-
-else:
 
     for _, row in filtered_df.iterrows():
 
