@@ -279,17 +279,9 @@ def edit_product_dialog(code):
     row = df[df["รหัสสินค้า"] == code]
 
     if row.empty:
-
-        st.error(
-            "ไม่พบสินค้านี้ในระบบแล้ว"
-        )
-
         if st.button("ปิด"):
-
             st.session_state.edit_code = None
-
             st.rerun()
-
         return
 
     row = row.iloc[0]
