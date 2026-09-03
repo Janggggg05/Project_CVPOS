@@ -1,6 +1,7 @@
 import streamlit as st
 import pandas as pd
 
+from products import load_products_from_db
 # =========================================================
 # ธีมสีเขียว-ขาว
 # =========================================================
@@ -85,7 +86,8 @@ st.markdown(
 # หมายเหตุ: app.py สร้าง st.session_state.products ไว้ให้แล้ว
 # ก่อนเรียกหน้านี้
 
-df = st.session_state.products.copy()
+df = load_products_from_db()
+st.session_state.products = df.copy()
 
 # =========================================================
 # state ของหน้าร้าน
