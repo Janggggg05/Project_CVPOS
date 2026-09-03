@@ -5,7 +5,9 @@ from products import (
     load_products_from_db,
     load_storefront_product_ids,
     add_storefront_products_db,
-    update_storefront_quantity_db,
+    get_storefront_product_db,
+    update_storefront_product_db,
+    remove_storefront_product_db,
 )
 
 # =========================================================
@@ -281,7 +283,365 @@ def add_storefront_items_dialog():
         if cancel_clicked:
             st.rerun()
 
+# =========================================================
+# Popup: แก้ไขสินค้าในหน้าร้าน
+# =========================================================
 
+@st.dialog("✏️ แก้ไขสินค้าหน้าร้าน")
+def edit_storefront_item_dialog(product_id):
+
+    data, error = get_storefront_product_db(
+        product_id
+    )
+
+    if error:
+        st.error(error)
+        return
+
+    if data is None:
+        st.error("ไม่พบข้อมูลสินค้า")
+        return
+
+    product_name = data["product_name"]
+    price = float(data["price"] or 0)
+
+    current_stock = int(
+        data["stock_quantity"] or 0
+    )
+
+    current_display = int(
+        data["display_quantity"] or 0
+    )
+
+    current_promotion_type = (
+        data["promotion_type"]
+        or "none"
+    )
+
+    current_promotion_value = float(
+        data["promotion_value"] or 0
+    )
+
+    current_promotion_active = bool(
+        data["promotion_active"]
+    )
+# =========================================================
+# Popup: ลบออกจากหน้าร้าน
+# =========================================================
+
+@st.dialog("🗑️ นำสินค้าออกจากหน้าร้าน")
+def remove_storefront_item_dialog(product_id):
+
+    data, error = get_storefront_product_db(
+        product_id
+    )
+
+    if error:
+        st.error(error)
+        return
+
+    if data is None:
+        st.error("ไม่พบข้อมูลสินค้า")
+        return
+
+    product_name = data["product_name"]
+
+    display_quantity = int(
+        data["display_quantity"] or 0
+    )
+
+    stock_quantity = int(
+        data["stock_quantity"] or 0
+    )
+
+    st.markdown(
+        f"### {product_name}"
+    )
+
+    st.write(
+        f"รหัสสินค้า: **{product_id}**"
+    )
+
+    st.warning(
+        f"สินค้าบนหน้าร้านจำนวน "
+        f"**{display_quantity:,} ชิ้น** "
+        f"จะถูกนำกลับเข้าคลัง"
+    )
+
+    st.write(
+        f"คลังปัจจุบัน: {stock_quantity:,} ชิ้น"
+    )
+
+    st.write(
+        f"หลังนำออกจากหน้าร้าน: "
+        f"**{stock_quantity + display_quantity:,} ชิ้น**"
+    )
+
+    st.divider()
+
+    c1, c2 = st.columns(2)
+
+    with c1:
+
+        confirm = st.button(
+            "🗑️ นำออกจากหน้าร้าน",
+            use_container_width=True,
+            type="primary",
+        )
+
+    with c2:
+
+        cancel = st.button(
+            "ยกเลิก",
+            use_container_width=True,
+        )
+
+    if confirm:
+
+        success, error = (
+            remove_storefront_product_db(
+                product_id
+            )
+        )
+
+        if success:
+
+            st.toast(
+                "นำสินค้าออกจากหน้าร้านแล้ว",
+                icon="✅",
+            )
+
+            st.rerun()
+
+        else:
+
+            st.error(
+                f"ดำเนินการไม่สำเร็จ: {error}"
+            )
+
+    if cancel:
+
+        st.rerun()
+    # -----------------------------------------------------
+    # ข้อมูลสินค้า
+    # -----------------------------------------------------
+
+    st.subheader(product_name)
+
+    st.caption(
+        f"รหัสสินค้า: {product_id}"
+    )
+
+    st.markdown(
+        f"**ราคาปกติ:** ฿{price:,.2f}"
+    )
+
+    st.divider()
+
+    # -----------------------------------------------------
+    # จำนวนสินค้า
+    # -----------------------------------------------------
+
+    st.markdown("### 📦 จำนวนสินค้า")
+
+    # จำนวนรวมที่มีจริง
+    total_quantity = (
+        current_stock
+        + current_display
+    )
+
+    new_display = st.number_input(
+        "จำนวนที่วางขายหน้าร้าน",
+        min_value=0,
+        max_value=total_quantity,
+        value=current_display,
+        step=1,
+        key=f"edit_display_{product_id}",
+    )
+
+    # คำนวณคลังแบบทันที
+    new_stock = (
+        total_quantity
+        - int(new_display)
+    )
+
+    c1, c2 = st.columns(2)
+
+    with c1:
+
+        st.metric(
+            "🛒 หน้าร้าน",
+            f"{int(new_display):,} ชิ้น",
+        )
+
+    with c2:
+
+        st.metric(
+            "🏬 เหลือในคลัง",
+            f"{new_stock:,} ชิ้น",
+        )
+
+    st.caption(
+        "เพิ่มจำนวนหน้าร้าน = หักออกจากคลัง"
+    )
+
+    st.caption(
+        "ลดจำนวนหน้าร้าน = คืนของกลับเข้าคลัง"
+    )
+
+    st.divider()
+
+    # -----------------------------------------------------
+    # โปรโมชั่น
+    # -----------------------------------------------------
+
+    st.markdown("### 🏷️ โปรโมชั่น / ส่วนลด")
+
+    promotion_active = st.checkbox(
+        "เปิดใช้โปรโมชั่น",
+        value=current_promotion_active,
+        key=f"promotion_active_{product_id}",
+    )
+
+    promotion_type = st.selectbox(
+        "ประเภทส่วนลด",
+        options=[
+            "none",
+            "percent",
+            "amount",
+        ],
+        format_func=lambda x: {
+            "none": "ไม่มีส่วนลด",
+            "percent": "ลดเป็นเปอร์เซ็นต์ (%)",
+            "amount": "ลดเป็นจำนวนเงิน (บาท)",
+        }[x],
+        index=[
+            "none",
+            "percent",
+            "amount",
+        ].index(
+            current_promotion_type
+            if current_promotion_type
+            in ["none", "percent", "amount"]
+            else "none"
+        ),
+        disabled=not promotion_active,
+        key=f"promotion_type_{product_id}",
+    )
+
+    if promotion_type == "percent":
+
+        promotion_value = st.number_input(
+            "ส่วนลด (%)",
+            min_value=0.0,
+            max_value=100.0,
+            value=min(
+                current_promotion_value,
+                100.0,
+            ),
+            step=1.0,
+            key=f"promotion_value_percent_{product_id}",
+            disabled=not promotion_active,
+        )
+
+        sale_price = (
+            price
+            * (1 - promotion_value / 100)
+        )
+
+        st.info(
+            f"ราคาหลังลด: **฿{sale_price:,.2f}**"
+        )
+
+    elif promotion_type == "amount":
+
+        promotion_value = st.number_input(
+            "ส่วนลด (บาท)",
+            min_value=0.0,
+            max_value=price,
+            value=min(
+                current_promotion_value,
+                price,
+            ),
+            step=1.0,
+            key=f"promotion_value_amount_{product_id}",
+            disabled=not promotion_active,
+        )
+
+        sale_price = (
+            price
+            - promotion_value
+        )
+
+        st.info(
+            f"ราคาหลังลด: **฿{sale_price:,.2f}**"
+        )
+
+    else:
+
+        promotion_value = 0.0
+        sale_price = price
+
+        st.info(
+            f"ราคาขาย: **฿{price:,.2f}**"
+        )
+
+    st.divider()
+
+    # -----------------------------------------------------
+    # ปุ่ม
+    # -----------------------------------------------------
+
+    c1, c2 = st.columns(2)
+
+    with c1:
+
+        save_clicked = st.button(
+            "💾 บันทึก",
+            use_container_width=True,
+            type="primary",
+        )
+
+    with c2:
+
+        cancel_clicked = st.button(
+            "ยกเลิก",
+            use_container_width=True,
+        )
+
+    if save_clicked:
+
+        success, error = (
+            update_storefront_product_db(
+                product_id=product_id,
+                new_quantity=int(new_display),
+                promotion_type=promotion_type,
+                promotion_value=float(
+                    promotion_value
+                ),
+                promotion_active=promotion_active,
+            )
+        )
+
+        if success:
+
+            st.toast(
+                "บันทึกการแก้ไขแล้ว",
+                icon="✅",
+            )
+
+            st.rerun()
+
+        else:
+
+            st.error(
+                f"บันทึกไม่สำเร็จ: {error}"
+            )
+
+    if cancel_clicked:
+
+        st.rerun()
+        
 # =========================================================
 # หัวข้อ
 # =========================================================
@@ -391,13 +751,14 @@ st.write("")
 # =========================================================
 
 col_widths = [
-    1,     # รหัส
-    1,     # รูป
-    2.5,   # สินค้า
-    1,     # ราคา
-    1.8,   # จำนวนหน้าร้าน
-    1.2,   # ขายแล้ว
-    1.2,   # ยอดขาย
+    1,      # รหัส
+    1,      # รูป
+    2.5,    # สินค้า
+    1,      # ราคา
+    1.2,    # หน้าร้าน
+    1.2,    # ขายแล้ว
+    1.2,    # ยอดขาย
+    1.4,    # จัดการ
 ]
 
 headers = [
@@ -408,6 +769,7 @@ headers = [
     "หน้าร้าน",
     "ขายแล้ว",
     "ยอดขาย",
+    "จัดการ",
 ]
 
 header_cols = st.columns(col_widths)
@@ -426,69 +788,75 @@ if not filtered_df.empty:
 
     for _, row in filtered_df.iterrows():
 
-        cols = st.columns(col_widths)
-
-        # รหัส
-        cols[0].write(
+        product_id = str(
             row["รหัสสินค้า"]
         )
 
+        cols = st.columns(
+            col_widths
+        )
+
+        # -------------------------------------------------
+        # รหัส
+        # -------------------------------------------------
+
+        cols[0].write(
+            product_id
+        )
+
+        # -------------------------------------------------
         # รูปภาพ
+        # -------------------------------------------------
+
         with cols[1]:
+
             if row["รูปภาพ"] is not None:
+
                 st.image(
                     row["รูปภาพ"],
                     width=60,
                 )
 
+        # -------------------------------------------------
         # ชื่อสินค้า
+        # -------------------------------------------------
+
         cols[2].write(
             row["ชื่อสินค้า"]
         )
 
+        # -------------------------------------------------
         # ราคาขาย
+        # -------------------------------------------------
+
         cols[3].write(
             f"฿{row['ราคาขาย']:,.2f}"
         )
 
+        # -------------------------------------------------
         # จำนวนหน้าร้าน
-        with cols[4]:
+        # -------------------------------------------------
 
-            current_qty = int(
+        cols[4].write(
+            int(
                 row["จำนวนวางขายหน้าร้าน"]
             )
-
-            new_qty = st.number_input(
-                "",
-                min_value=0,
-                value=current_qty,
-                step=1,
-                key=f"storefront_qty_{row['รหัสสินค้า']}",
-                label_visibility="collapsed",
-            )
-
-            if new_qty != current_qty:
-
-                success, error = (
-                    update_storefront_quantity_db(
-                        row["รหัสสินค้า"],
-                        new_qty,
-                    )
-                )
-
-                if success:
-                    st.rerun()
-                else:
-                    st.error(
-                        f"บันทึกจำนวนไม่สำเร็จ: {error}"
-                    )
-
-        # ขายแล้ว
-        cols[5].write(
-            int(row["ขายออกไปแล้ว"])
         )
 
+        # -------------------------------------------------
+        # ขายแล้ว
+        # -------------------------------------------------
+
+        cols[5].write(
+            int(
+                row["ขายออกไปแล้ว"]
+            )
+        )
+
+        # -------------------------------------------------
         # ยอดขาย
+        # -------------------------------------------------
+
         sales_amount = (
             row["ราคาขาย"]
             * row["ขายออกไปแล้ว"]
@@ -497,6 +865,38 @@ if not filtered_df.empty:
         cols[6].write(
             f"฿{sales_amount:,.2f}"
         )
+
+        # -------------------------------------------------
+        # จัดการ
+        # -------------------------------------------------
+
+        with cols[7]:
+
+            b1, b2 = st.columns(2)
+
+            with b1:
+
+                if st.button(
+                    "✏️",
+                    key=f"edit_{product_id}",
+                    help="แก้ไขสินค้า",
+                ):
+
+                    edit_storefront_item_dialog(
+                        product_id
+                    )
+
+            with b2:
+
+                if st.button(
+                    "🗑️",
+                    key=f"remove_{product_id}",
+                    help="นำออกจากหน้าร้าน",
+                ):
+
+                    remove_storefront_item_dialog(
+                        product_id
+                    )
 
 # =========================================================
 # ปุ่มเพิ่มรายการ
