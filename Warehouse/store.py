@@ -1,478 +1,500 @@
-"""
-โมดูลกลางสำหรับอ่าน/เขียนข้อมูลสินค้าใน MySQL
-
-ตารางหลัก:
-- warehouse.products
-- warehouse.product_images
-- warehouse.storefront_products
-
-products = ข้อมูลสินค้าและจำนวนสินค้าในคลัง
-storefront_products = รายการที่ถูกนำมาใช้งานหน้าร้าน + จำนวนวางขายหน้าร้าน
-
-หมายเหตุ:
-- จำนวนวางขายหน้าร้านจะไม่ถูกแก้จากหน้า "คลังสินค้า"
-- หน้า "หน้าร้าน" เป็นผู้จัดการ display_quantity
-"""
-
+import streamlit as st
 import pandas as pd
-from mysql.connector import Error
-from connect_db import get_connection
+
+from products import (
+    load_products_from_db,
+    load_storefront_product_ids,
+    add_storefront_products_db,
+)
+
+# =========================================================
+# ธีมสีเขียว-ขาว
+# =========================================================
+# หมายเหตุ: ไม่เรียก st.set_page_config() ที่นี่
+# เพราะเรียกไว้ครั้งเดียวใน app.py แล้ว
+
+st.markdown(
+    """
+    <style>
+
+    .stApp {
+        background-color: #ffffff;
+    }
+
+    /* หัวข้อหลัก */
+    .main-title {
+        background-color: #008f5a;
+        color: #ffffff;
+        padding: 18px 24px;
+        border-radius: 10px;
+        text-align: center;
+        font-size: 30px;
+        font-weight: 700;
+        margin-bottom: 20px;
+    }
+
+    /* การ์ดสรุป */
+    .metric-card {
+        background-color: #ffffff;
+        border: 2px solid #008f5a;
+        border-radius: 12px;
+        padding: 18px;
+        text-align: center;
+        box-shadow: 0 2px 6px rgba(0, 143, 90, 0.15);
+    }
+
+    .metric-card h3 {
+        color: #008f5a;
+        margin: 0 0 8px 0;
+        font-size: 16px;
+        font-weight: 600;
+    }
+
+    .metric-card p {
+        color: #000000;
+        margin: 0;
+        font-size: 28px;
+        font-weight: 800;
+    }
+
+    /* หัวตาราง */
+    .row-header {
+        background-color: #008f5a;
+        color: #ffffff;
+        padding: 8px 4px;
+        border-radius: 6px;
+        font-weight: 600;
+        text-align: center;
+    }
+
+    /* ปุ่ม */
+    .stButton > button {
+        background-color: #008f5a;
+        color: #ffffff;
+        border-radius: 8px;
+        border: none;
+        font-weight: 600;
+    }
+
+    .stButton > button:hover {
+        background-color: #006b43;
+        color: #ffffff;
+    }
+
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
+# =========================================================
+# ข้อมูลสินค้า
+# =========================================================
+
+df = load_products_from_db()
+st.session_state.products = df.copy()
+
+# =========================================================
+# state ของหน้าร้าน
+# =========================================================
+# สำคัญ:
+# รายการหน้าร้านอ่านจาก MySQL ไม่ได้เก็บเป็นแค่ session_state
+# เพื่อให้รีเฟรชหน้าแล้วข้อมูลยังอยู่
+
+st.session_state.storefront_codes = (
+    load_storefront_product_ids()
+)
+
+# =========================================================
+# ป็อปอัป: เพิ่มรายการจากคลัง
+# =========================================================
+
+@st.dialog("➕ เพิ่มรายการหน้าร้าน")
+def add_storefront_items_dialog():
+
+    # โหลดข้อมูลล่าสุดจาก DB ทุกครั้งที่เปิด Popup
+    current_df = load_products_from_db()
+    current_storefront_codes = load_storefront_product_ids()
+
+    st.write("**เลือกสินค้าจากคลัง**")
+    st.caption(
+        "สามารถเลือกได้หลายรายการ แล้วกดเพิ่มพร้อมกันได้"
+    )
+
+    search_term = st.text_input(
+        "🔍 ค้นหาสินค้า",
+        placeholder="ค้นหาด้วยรหัสสินค้า หรือชื่อสินค้า...",
+        key="storefront_add_search",
+    )
+
+    # สินค้าที่อยู่หน้าร้านแล้วไม่ต้องแสดงซ้ำ
+    # และต้องมีของในคลังมากกว่า 0
+    available_df = current_df[
+        ~current_df["รหัสสินค้า"].isin(
+            current_storefront_codes
+        )
+        & (
+            current_df["จำนวนในคลัง"]
+            .fillna(0)
+            .astype(int)
+            > 0
+        )
+    ].copy()
+
+    # ค้นหาภายใน Popup
+    if search_term:
+
+        mask = (
+            available_df["รหัสสินค้า"].str.contains(
+                search_term,
+                case=False,
+                na=False,
+            )
+            |
+            available_df["ชื่อสินค้า"].str.contains(
+                search_term,
+                case=False,
+                na=False,
+            )
+        )
+
+        available_df = available_df[mask]
+
+    st.write("")
+
+    # ใช้ form เพื่อให้เลือกหลายรายการ
+    # แล้วกดเพิ่มครั้งเดียว
+    with st.form("add_storefront_form"):
+
+        selected_codes = []
+
+        if available_df.empty:
+
+            st.info(
+                "ไม่พบสินค้าที่สามารถเพิ่มเข้าหน้าร้านได้"
+            )
+
+        else:
+
+            header_cols = st.columns(
+                [0.6, 1.0, 1.1, 2.5, 1.2]
+            )
+
+            header_cols[0].write("")
+            header_cols[1].markdown("**รูป**")
+            header_cols[2].markdown("**รหัส**")
+            header_cols[3].markdown("**สินค้า**")
+            header_cols[4].markdown("**ในคลัง**")
+
+            for _, row in available_df.iterrows():
+
+                cols = st.columns(
+                    [0.6, 1.0, 1.1, 2.5, 1.2]
+                )
+
+                with cols[0]:
+                    selected = st.checkbox(
+                        "",
+                        key=(
+                            f"select_storefront_"
+                            f"{row['รหัสสินค้า']}"
+                        ),
+                    )
+
+                with cols[1]:
+                    if row["รูปภาพ"] is not None:
+                        st.image(
+                            row["รูปภาพ"],
+                            width=55,
+                        )
+
+                cols[2].write(
+                    row["รหัสสินค้า"]
+                )
+
+                cols[3].write(
+                    row["ชื่อสินค้า"]
+                )
+
+                cols[4].write(
+                    int(row["จำนวนในคลัง"])
+                )
+
+                if selected:
+                    selected_codes.append(
+                        row["รหัสสินค้า"]
+                    )
+
+        st.write("")
+
+        b1, b2 = st.columns(2)
+
+        with b1:
+            add_clicked = st.form_submit_button(
+                "➕ เพิ่มรายการที่เลือก",
+                use_container_width=True,
+                type="primary",
+            )
+
+        with b2:
+            cancel_clicked = st.form_submit_button(
+                "ยกเลิก",
+                use_container_width=True,
+            )
+
+        if add_clicked:
+
+            if not selected_codes:
+
+                st.warning(
+                    "กรุณาเลือกสินค้าอย่างน้อย 1 รายการ"
+                )
+
+            else:
+
+                success, error = (
+                    add_storefront_products_db(
+                        selected_codes
+                    )
+                )
+
+                if success:
+
+                    st.session_state.storefront_codes = (
+                        load_storefront_product_ids()
+                    )
+
+                    st.toast(
+                        f"เพิ่มสินค้า {len(selected_codes)} "
+                        "รายการเข้าหน้าร้านแล้ว",
+                        icon="✅",
+                    )
+
+                    st.rerun()
+
+                else:
+
+                    st.error(
+                        f"เพิ่มรายการไม่สำเร็จ: {error}"
+                    )
+
+        if cancel_clicked:
+            st.rerun()
 
 
-PRODUCT_COLUMNS = [
-    "รหัสสินค้า",
-    "รูปภาพ",
-    "ชื่อสินค้า",
-    "จำนวนในคลัง",
-    "จำนวนวางขายหน้าร้าน",
-    "ขายออกไปแล้ว",
-    "ราคาขาย",
+# =========================================================
+# หัวข้อ
+# =========================================================
+
+st.markdown(
+    '<div class="main-title">🏪 ระบบหน้าร้าน</div>',
+    unsafe_allow_html=True,
+)
+
+# =========================================================
+# สินค้าที่อยู่ในหน้าร้าน
+# =========================================================
+
+storefront_df = df[
+    df["รหัสสินค้า"].isin(
+        st.session_state.storefront_codes
+    )
+].copy()
+
+# =========================================================
+# การ์ดสรุป
+# =========================================================
+
+total_products = len(storefront_df)
+
+total_display = int(
+    storefront_df["จำนวนวางขายหน้าร้าน"].sum()
+) if not storefront_df.empty else 0
+
+total_sales = (
+    storefront_df["ราคาขาย"]
+    * storefront_df["ขายออกไปแล้ว"]
+).sum() if not storefront_df.empty else 0
+
+col1, col2, col3 = st.columns(3)
+
+with col1:
+    st.markdown(
+        f"""
+        <div class="metric-card">
+            <h3>สินค้าในหน้าร้าน</h3>
+            <p>{total_products:,}</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+with col2:
+    st.markdown(
+        f"""
+        <div class="metric-card">
+            <h3>จำนวนสินค้าพร้อมขาย</h3>
+            <p>{total_display:,}</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+with col3:
+    st.markdown(
+        f"""
+        <div class="metric-card">
+            <h3>ยอดขายรวม</h3>
+            <p>฿{total_sales:,.2f}</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+st.write("")
+
+# =========================================================
+# ค้นหา
+# =========================================================
+
+search_term = st.text_input(
+    "🔍 ค้นหาสินค้า",
+    placeholder="ค้นหาด้วยรหัสสินค้า หรือชื่อสินค้า...",
+)
+
+if search_term:
+
+    mask = (
+        storefront_df["รหัสสินค้า"].str.contains(
+            search_term,
+            case=False,
+            na=False,
+        )
+        |
+        storefront_df["ชื่อสินค้า"].str.contains(
+            search_term,
+            case=False,
+            na=False,
+        )
+    )
+
+    filtered_df = storefront_df[mask]
+
+else:
+
+    filtered_df = storefront_df
+
+st.write("")
+
+# =========================================================
+# ตารางสินค้า
+# =========================================================
+
+col_widths = [
+    1,     # ลำดับ
+    1,     # รูป
+    1,     # รหัส
+    2.5,   # สินค้า
+    1,     # ราคา
+    1.2,   # จำนวน
+    1.2,   # ขายแล้ว
+    1.2,   # ยอดขาย
 ]
 
-PLACEHOLDER_IMAGE = "https://via.placeholder.com/80x80.png?text=No+Image"
+headers = [
+    "ลำดับ",
+    "รูป",
+    "รหัส",
+    "สินค้า",
+    "ราคาขาย",
+    "หน้าร้าน",
+    "ขายแล้ว",
+    "ยอดขาย",
+]
 
+header_cols = st.columns(col_widths)
 
-def _empty_products_df() -> pd.DataFrame:
-    return pd.DataFrame(columns=PRODUCT_COLUMNS)
+for c, h in zip(header_cols, headers):
 
-
-def _ensure_storefront_table(conn) -> None:
-    """
-    สร้างตาราง storefront_products ถ้ายังไม่มี
-
-    ตารางนี้ใช้เก็บเฉพาะสินค้าที่ถูกเพิ่มเข้าหน้าร้าน
-    และจำนวนที่กำลังวางขายหน้าร้าน
-    """
-    cursor = conn.cursor()
-
-    cursor.execute(
-        """
-        CREATE TABLE IF NOT EXISTS storefront_products (
-            product_id VARCHAR(50) PRIMARY KEY,
-            display_quantity INT NOT NULL DEFAULT 0,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-        """
+    c.markdown(
+        f'<div class="row-header">{h}</div>',
+        unsafe_allow_html=True,
     )
 
-    # ย้ายข้อมูลเดิมที่เคยมี display_quantity > 0
-    # จาก products เข้า storefront_products ครั้งแรก
-    cursor.execute(
-        """
-        INSERT INTO storefront_products (product_id, display_quantity)
-        SELECT p.product_id, p.display_quantity
-        FROM products p
-        LEFT JOIN storefront_products sp
-            ON sp.product_id = p.product_id
-        WHERE sp.product_id IS NULL
-          AND COALESCE(p.display_quantity, 0) > 0
-        """
-    )
+# =========================================================
+# แสดงข้อมูล
+# =========================================================
 
-    cursor.close()
+if not filtered_df.empty:
 
+    for display_idx, (_, row) in enumerate(
+        filtered_df.reset_index(drop=True).iterrows(),
+        start=1,
+    ):
 
-def load_products_from_db() -> pd.DataFrame:
-    """
-    ดึงสินค้าทั้งหมดจาก warehouse.products
+        cols = st.columns(col_widths)
 
-    จำนวนวางขายหน้าร้าน:
-        อ่านจาก storefront_products
+        # ลำดับ
+        cols[0].write(display_idx)
 
-    ขายออกไปแล้ว:
-        คำนวณจาก SUM(sale_items.quantity) ต่อสินค้า
-    """
-    conn = get_connection()
-    if conn is None:
-        return _empty_products_df()
+        # รูปภาพ
+        with cols[1]:
 
-    rows = []
-
-    try:
-        _ensure_storefront_table(conn)
-        conn.commit()
-
-        query = """
-            SELECT
-                p.product_id,
-                p.product_name,
-                p.price,
-                p.stock_quantity,
-                COALESCE(sp.display_quantity, 0) AS display_quantity,
-                p.image_path,
-                COALESCE(SUM(si.quantity), 0) AS sold_qty
-            FROM products p
-            LEFT JOIN storefront_products sp
-                ON sp.product_id = p.product_id
-            LEFT JOIN sale_items si
-                ON si.product_id = p.product_id
-            GROUP BY
-                p.product_id,
-                p.product_name,
-                p.price,
-                p.stock_quantity,
-                sp.display_quantity,
-                p.image_path
-        """
-
-        cursor = conn.cursor(dictionary=True)
-        cursor.execute(query)
-        rows = cursor.fetchall()
-        cursor.close()
-
-    except Error as e:
-        print(f"[load_products_from_db] {e}")
-
-    finally:
-        conn.close()
-
-    if not rows:
-        return _empty_products_df()
-
-    raw = pd.DataFrame(rows)
-
-    return pd.DataFrame({
-        "รหัสสินค้า": raw["product_id"].astype(str),
-        "รูปภาพ": raw["image_path"].apply(
-            lambda v: v if v is not None else PLACEHOLDER_IMAGE
-        ),
-        "ชื่อสินค้า": raw["product_name"],
-        "จำนวนในคลัง": raw["stock_quantity"].fillna(0).astype(int),
-        "จำนวนวางขายหน้าร้าน": raw["display_quantity"].fillna(0).astype(int),
-        "ขายออกไปแล้ว": raw["sold_qty"].fillna(0).astype(int),
-        "ราคาขาย": raw["price"].fillna(0).astype(float),
-    })
-
-
-def load_storefront_product_ids() -> set[str]:
-    """คืน set ของรหัสสินค้าที่ถูกเพิ่มเข้าหน้าร้านแล้ว"""
-    conn = get_connection()
-    if conn is None:
-        return set()
-
-    try:
-        _ensure_storefront_table(conn)
-        conn.commit()
-
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT product_id FROM storefront_products"
-        )
-        result = {str(row[0]) for row in cursor.fetchall()}
-        cursor.close()
-        return result
-
-    except Error as e:
-        print(f"[load_storefront_product_ids] {e}")
-        return []
-
-    finally:
-        conn.close()
-
-
-def add_storefront_products_db(product_ids: list[str]):
-    """
-    เพิ่มสินค้าที่เลือกเข้า storefront_products
-
-    สินค้าใหม่จะเริ่มด้วยจำนวนวางขายหน้าร้าน = 0
-    ฟังก์ชันนี้ยังไม่หักจำนวนในคลัง
-    เพราะการกำหนดจำนวนที่จะนำไปวางขายจะทำในขั้นตอนถัดไป
-    """
-    if not product_ids:
-        return False, "ไม่ได้เลือกสินค้า"
-
-    conn = get_connection()
-    if conn is None:
-        return False, "เชื่อมต่อฐานข้อมูลไม่สำเร็จ"
-
-    try:
-        _ensure_storefront_table(conn)
-
-        cursor = conn.cursor()
-
-        for product_id in product_ids:
-            cursor.execute(
-                """
-                SELECT stock_quantity
-                FROM products
-                WHERE product_id = %s
-                """,
-                (product_id,),
-            )
-            row = cursor.fetchone()
-
-            if row is None:
-                raise ValueError(
-                    f"ไม่พบสินค้า {product_id} ในคลัง"
+            if row["รูปภาพ"] is not None:
+                st.image(
+                    row["รูปภาพ"],
+                    width=60,
                 )
 
-            stock_quantity = int(row[0] or 0)
-
-            if stock_quantity <= 0:
-                raise ValueError(
-                    f"สินค้า {product_id} ไม่มีสินค้าในคลัง"
-                )
-
-            cursor.execute(
-                """
-                INSERT INTO storefront_products
-                    (product_id, display_quantity)
-                VALUES (%s, 0)
-                """,
-                (product_id,),
-            )
-
-        conn.commit()
-        cursor.close()
-        return True, None
-
-    except Error as e:
-        conn.rollback()
-        return False, str(e)
-
-    except ValueError as e:
-        conn.rollback()
-        return False, str(e)
-
-    finally:
-        conn.close()
-
-
-def fetch_gallery_images(product_id: str) -> list[bytes]:
-    """คืนลิสต์รูปภาพทั้งหมดของสินค้า เรียงตาม sort_order"""
-    conn = get_connection()
-    if conn is None:
-        return []
-
-    try:
-        cursor = conn.cursor()
-        cursor.execute(
-            """
-            SELECT image_data
-            FROM product_images
-            WHERE product_id = %s
-            ORDER BY sort_order, image_id
-            """,
-            (product_id,),
-        )
-        result = [r[0] for r in cursor.fetchall()]
-        cursor.close()
-        return result
-
-    except Error as e:
-        print(f"[fetch_gallery_images] {e}")
-        return []
-
-    finally:
-        conn.close()
-
-
-def insert_product_db(
-    code: str,
-    name: str,
-    price: float,
-    stock: int,
-    display_qty: int,
-    main_image: bytes | None,
-    gallery_images: list[bytes],
-):
-    """
-    เพิ่มสินค้าใหม่ + รูปภาพทั้งหมดลง DB
-
-    display_qty รับไว้เพื่อไม่ให้กระทบโค้ดเดิม
-    แต่สินค้าใหม่จะเริ่มหน้าร้านที่ 0 เสมอ
-    """
-    conn = get_connection()
-    if conn is None:
-        return False, "เชื่อมต่อฐานข้อมูลไม่สำเร็จ"
-
-    try:
-        cursor = conn.cursor()
-
-        cursor.execute(
-            """
-            INSERT INTO products
-                (
-                    product_id,
-                    product_name,
-                    price,
-                    stock_quantity,
-                    display_quantity,
-                    image_path
-                )
-            VALUES (%s, %s, %s, %s, %s, %s)
-            """,
-            (
-                code,
-                name,
-                price,
-                stock,
-                0,
-                main_image,
-            ),
+        # รหัส
+        cols[2].write(
+            row["รหัสสินค้า"]
         )
 
-        for idx, img in enumerate(gallery_images):
-            cursor.execute(
-                """
-                INSERT INTO product_images
-                    (product_id, image_data, sort_order)
-                VALUES (%s, %s, %s)
-                """,
-                (code, img, idx),
-            )
-
-        conn.commit()
-        cursor.close()
-        return True, None
-
-    except Error as e:
-        conn.rollback()
-        return False, str(e)
-
-    finally:
-        conn.close()
-
-
-def update_product_db(
-    code: str,
-    new_code: str,
-    name: str,
-    price: float,
-    stock: int,
-    display_qty: int,
-    main_image: bytes | None,
-    new_gallery_images: list[bytes],
-):
-    """
-    แก้ไขข้อมูลสินค้า + เพิ่มรูปภาพใหม่
-
-    display_qty รับไว้เพื่อ compatibility กับโค้ดหน้าเดิม
-    แต่จะไม่ถูกแก้จากหน้านี้เด็ดขาด
-
-    จำนวนวางขายหน้าร้านถูกเก็บใน storefront_products
-    และต้องจัดการจากหน้าร้านเท่านั้น
-    """
-    conn = get_connection()
-    if conn is None:
-        return False, "เชื่อมต่อฐานข้อมูลไม่สำเร็จ"
-
-    try:
-        cursor = conn.cursor()
-
-        if main_image is not None:
-            cursor.execute(
-                """
-                UPDATE products
-                SET
-                    product_id = %s,
-                    product_name = %s,
-                    price = %s,
-                    stock_quantity = %s,
-                    image_path = %s
-                WHERE product_id = %s
-                """,
-                (
-                    new_code,
-                    name,
-                    price,
-                    stock,
-                    main_image,
-                    code,
-                ),
-            )
-        else:
-            cursor.execute(
-                """
-                UPDATE products
-                SET
-                    product_id = %s,
-                    product_name = %s,
-                    price = %s,
-                    stock_quantity = %s
-                WHERE product_id = %s
-                """,
-                (
-                    new_code,
-                    name,
-                    price,
-                    stock,
-                    code,
-                ),
-            )
-
-        # ถ้าเปลี่ยนรหัสสินค้า และสินค้านี้มีอยู่หน้าร้าน
-        # ต้องเปลี่ยน product_id ใน storefront_products ตามด้วย
-        if new_code != code:
-            cursor.execute(
-                """
-                UPDATE storefront_products
-                SET product_id = %s
-                WHERE product_id = %s
-                """,
-                (new_code, code),
-            )
-
-        for img in new_gallery_images:
-            cursor.execute(
-                """
-                INSERT INTO product_images
-                    (product_id, image_data, sort_order)
-                SELECT
-                    %s,
-                    %s,
-                    COALESCE(MAX(sort_order), -1) + 1
-                FROM product_images
-                WHERE product_id = %s
-                """,
-                (new_code, img, new_code),
-            )
-
-        conn.commit()
-        cursor.close()
-        return True, None
-
-    except Error as e:
-        conn.rollback()
-        return False, str(e)
-
-    finally:
-        conn.close()
-
-
-def delete_product_db(code: str):
-    """
-    ลบสินค้า
-
-    ลบรายการหน้าร้านของสินค้านี้ก่อน แล้วจึงลบสินค้า
-    """
-    conn = get_connection()
-    if conn is None:
-        return False, "เชื่อมต่อฐานข้อมูลไม่สำเร็จ"
-
-    try:
-        cursor = conn.cursor()
-
-        cursor.execute(
-            """
-            DELETE FROM storefront_products
-            WHERE product_id = %s
-            """,
-            (code,),
+        # ชื่อสินค้า
+        cols[3].write(
+            row["ชื่อสินค้า"]
         )
 
-        cursor.execute(
-            "DELETE FROM products WHERE product_id = %s",
-            (code,),
+        # ราคาขาย
+        cols[4].write(
+            f"฿{row['ราคาขาย']:,.2f}"
         )
 
-        conn.commit()
-        cursor.close()
-        return True, None
+        # จำนวนหน้าร้าน
+        cols[5].write(
+            int(row["จำนวนวางขายหน้าร้าน"])
+        )
 
-    except Error as e:
-        conn.rollback()
-        return False, str(e)
+        # ขายแล้ว
+        cols[6].write(
+            int(row["ขายออกไปแล้ว"])
+        )
 
-    finally:
-        conn.close()
+        # ยอดขาย
+        sales_amount = (
+            row["ราคาขาย"]
+            * row["ขายออกไปแล้ว"]
+        )
+
+        cols[7].write(
+            f"฿{sales_amount:,.2f}"
+        )
+
+# =========================================================
+# ปุ่มเพิ่มรายการ
+# =========================================================
+
+st.write("")
+
+spacer, btn_col = st.columns(
+    [5, 1.3]
+)
+
+with btn_col:
+
+    if st.button(
+        "➕ เพิ่มรายการ",
+        use_container_width=True,
+        type="primary",
+    ):
+        add_storefront_items_dialog()
