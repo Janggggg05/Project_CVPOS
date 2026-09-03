@@ -374,11 +374,7 @@ for c, h in zip(header_cols, headers):
 # =========================================================
 
 if filtered_df.empty:
-
-    st.info("ไม่พบสินค้าที่ตรงกับคำค้นหา")
-
-else:
-
+    
     for display_idx, (_, row) in enumerate(
         filtered_df.reset_index(drop=True).iterrows(),
         start=1
