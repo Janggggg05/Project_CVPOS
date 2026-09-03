@@ -1,15 +1,32 @@
 """
-โมดูลกลางสำหรับอ่าน/เขียนข้อมูลสินค้าใน MySQL (warehouse.products + product_images)
-ใช้ร่วมกันโดย app.py (โหลดข้อมูลตอนเปิดแอป) และ home.py (เพิ่ม/แก้ไข/ลบ)
+โมดูลกลางสำหรับอ่าน/เขียนข้อมูลสินค้าใน MySQL
+
+ตารางหลัก:
+- warehouse.products
+- warehouse.product_images
+- warehouse.storefront_products
+
+products = ข้อมูลสินค้าและจำนวนสินค้าในคลัง
+storefront_products = รายการที่ถูกนำมาใช้งานหน้าร้าน + จำนวนวางขายหน้าร้าน
+
+หมายเหตุ:
+- จำนวนวางขายหน้าร้านจะไม่ถูกแก้จากหน้า "คลังสินค้า"
+- หน้า "หน้าร้าน" เป็นผู้จัดการ display_quantity
 """
 
 import pandas as pd
 from mysql.connector import Error
 from connect_db import get_connection
 
+
 PRODUCT_COLUMNS = [
-    "รหัสสินค้า", "รูปภาพ", "ชื่อสินค้า",
-    "จำนวนในคลัง", "จำนวนวางขายหน้าร้าน", "ขายออกไปแล้ว", "ราคาขาย",
+    "รหัสสินค้า",
+    "รูปภาพ",
+    "ชื่อสินค้า",
+    "จำนวนในคลัง",
+    "จำนวนวางขายหน้าร้าน",
+    "ขายออกไปแล้ว",
+    "ราคาขาย",
 ]
 
 PLACEHOLDER_IMAGE = "https://via.placeholder.com/80x80.png?text=No+Image"
@@ -19,38 +36,93 @@ def _empty_products_df() -> pd.DataFrame:
     return pd.DataFrame(columns=PRODUCT_COLUMNS)
 
 
+def _ensure_storefront_table(conn) -> None:
+    """
+    สร้างตาราง storefront_products ถ้ายังไม่มี
+
+    ตารางนี้ใช้เก็บเฉพาะสินค้าที่ถูกเพิ่มเข้าหน้าร้าน
+    และจำนวนที่กำลังวางขายหน้าร้าน
+    """
+    cursor = conn.cursor()
+
+    cursor.execute(
+        """
+        CREATE TABLE IF NOT EXISTS storefront_products (
+            product_id VARCHAR(50) PRIMARY KEY,
+            display_quantity INT NOT NULL DEFAULT 0,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+        """
+    )
+
+    # ย้ายข้อมูลเดิมที่เคยมี display_quantity > 0
+    # จาก products เข้า storefront_products ครั้งแรก
+    cursor.execute(
+        """
+        INSERT INTO storefront_products (product_id, display_quantity)
+        SELECT p.product_id, p.display_quantity
+        FROM products p
+        LEFT JOIN storefront_products sp
+            ON sp.product_id = p.product_id
+        WHERE sp.product_id IS NULL
+          AND COALESCE(p.display_quantity, 0) > 0
+        """
+    )
+
+    cursor.close()
+
+
 def load_products_from_db() -> pd.DataFrame:
     """
     ดึงสินค้าทั้งหมดจาก warehouse.products
-    พร้อมคำนวณ "ขายออกไปแล้ว" จาก SUM(sale_items.quantity) ต่อสินค้า
+
+    จำนวนวางขายหน้าร้าน:
+        อ่านจาก storefront_products
+
+    ขายออกไปแล้ว:
+        คำนวณจาก SUM(sale_items.quantity) ต่อสินค้า
     """
     conn = get_connection()
     if conn is None:
         return _empty_products_df()
 
     rows = []
+
     try:
+        _ensure_storefront_table(conn)
+        conn.commit()
+
         query = """
             SELECT
                 p.product_id,
                 p.product_name,
                 p.price,
                 p.stock_quantity,
-                p.display_quantity,
+                COALESCE(sp.display_quantity, 0) AS display_quantity,
                 p.image_path,
                 COALESCE(SUM(si.quantity), 0) AS sold_qty
             FROM products p
-            LEFT JOIN sale_items si ON si.product_id = p.product_id
+            LEFT JOIN storefront_products sp
+                ON sp.product_id = p.product_id
+            LEFT JOIN sale_items si
+                ON si.product_id = p.product_id
             GROUP BY
-                p.product_id, p.product_name, p.price,
-                p.stock_quantity, p.display_quantity, p.image_path
+                p.product_id,
+                p.product_name,
+                p.price,
+                p.stock_quantity,
+                sp.display_quantity,
+                p.image_path
         """
+
         cursor = conn.cursor(dictionary=True)
         cursor.execute(query)
         rows = cursor.fetchall()
         cursor.close()
+
     except Error as e:
         print(f"[load_products_from_db] {e}")
+
     finally:
         conn.close()
 
@@ -61,17 +133,113 @@ def load_products_from_db() -> pd.DataFrame:
 
     return pd.DataFrame({
         "รหัสสินค้า": raw["product_id"].astype(str),
-        "รูปภาพ": raw["image_path"].apply(lambda v: v if v is not None else PLACEHOLDER_IMAGE),
+        "รูปภาพ": raw["image_path"].apply(
+            lambda v: v if v is not None else PLACEHOLDER_IMAGE
+        ),
         "ชื่อสินค้า": raw["product_name"],
-        "จำนวนในคลัง": raw["stock_quantity"].astype(int),
+        "จำนวนในคลัง": raw["stock_quantity"].fillna(0).astype(int),
         "จำนวนวางขายหน้าร้าน": raw["display_quantity"].fillna(0).astype(int),
-        "ขายออกไปแล้ว": raw["sold_qty"].astype(int),
-        "ราคาขาย": raw["price"].astype(float),
+        "ขายออกไปแล้ว": raw["sold_qty"].fillna(0).astype(int),
+        "ราคาขาย": raw["price"].fillna(0).astype(float),
     })
 
 
+def load_storefront_product_ids() -> set[str]:
+    """คืน set ของรหัสสินค้าที่ถูกเพิ่มเข้าหน้าร้านแล้ว"""
+    conn = get_connection()
+    if conn is None:
+        return set()
+
+    try:
+        _ensure_storefront_table(conn)
+        conn.commit()
+
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT product_id FROM storefront_products"
+        )
+        result = {str(row[0]) for row in cursor.fetchall()}
+        cursor.close()
+        return result
+
+    except Error as e:
+        print(f"[load_storefront_product_ids] {e}")
+        return []
+
+    finally:
+        conn.close()
+
+
+def add_storefront_products_db(product_ids: list[str]):
+    """
+    เพิ่มสินค้าที่เลือกเข้า storefront_products
+
+    สินค้าใหม่จะเริ่มด้วยจำนวนวางขายหน้าร้าน = 0
+    ฟังก์ชันนี้ยังไม่หักจำนวนในคลัง
+    เพราะการกำหนดจำนวนที่จะนำไปวางขายจะทำในขั้นตอนถัดไป
+    """
+    if not product_ids:
+        return False, "ไม่ได้เลือกสินค้า"
+
+    conn = get_connection()
+    if conn is None:
+        return False, "เชื่อมต่อฐานข้อมูลไม่สำเร็จ"
+
+    try:
+        _ensure_storefront_table(conn)
+
+        cursor = conn.cursor()
+
+        for product_id in product_ids:
+            cursor.execute(
+                """
+                SELECT stock_quantity
+                FROM products
+                WHERE product_id = %s
+                """,
+                (product_id,),
+            )
+            row = cursor.fetchone()
+
+            if row is None:
+                raise ValueError(
+                    f"ไม่พบสินค้า {product_id} ในคลัง"
+                )
+
+            stock_quantity = int(row[0] or 0)
+
+            if stock_quantity <= 0:
+                raise ValueError(
+                    f"สินค้า {product_id} ไม่มีสินค้าในคลัง"
+                )
+
+            cursor.execute(
+                """
+                INSERT INTO storefront_products
+                    (product_id, display_quantity)
+                VALUES (%s, 0)
+                """,
+                (product_id,),
+            )
+
+        conn.commit()
+        cursor.close()
+        return True, None
+
+    except Error as e:
+        conn.rollback()
+        return False, str(e)
+
+    except ValueError as e:
+        conn.rollback()
+        return False, str(e)
+
+    finally:
+        conn.close()
+
+
 def fetch_gallery_images(product_id: str) -> list[bytes]:
-    """คืนลิสต์รูปภาพ (bytes) ทั้งหมดของสินค้าชิ้นนี้ เรียงตาม sort_order"""
+    """คืนลิสต์รูปภาพทั้งหมดของสินค้า เรียงตาม sort_order"""
     conn = get_connection()
     if conn is None:
         return []
@@ -79,61 +247,111 @@ def fetch_gallery_images(product_id: str) -> list[bytes]:
     try:
         cursor = conn.cursor()
         cursor.execute(
-            "SELECT image_data FROM product_images "
-            "WHERE product_id = %s ORDER BY sort_order, image_id",
+            """
+            SELECT image_data
+            FROM product_images
+            WHERE product_id = %s
+            ORDER BY sort_order, image_id
+            """,
             (product_id,),
         )
         result = [r[0] for r in cursor.fetchall()]
         cursor.close()
         return result
+
     except Error as e:
         print(f"[fetch_gallery_images] {e}")
         return []
+
     finally:
         conn.close()
 
 
 def insert_product_db(
-    code: str, name: str, price: float, stock: int, display_qty: int,
-    main_image: bytes | None, gallery_images: list[bytes],
+    code: str,
+    name: str,
+    price: float,
+    stock: int,
+    display_qty: int,
+    main_image: bytes | None,
+    gallery_images: list[bytes],
 ):
-    """เพิ่มสินค้าใหม่ + รูปภาพทั้งหมดลง DB คืนค่า (success: bool, error_message: str | None)"""
+    """
+    เพิ่มสินค้าใหม่ + รูปภาพทั้งหมดลง DB
+
+    display_qty รับไว้เพื่อไม่ให้กระทบโค้ดเดิม
+    แต่สินค้าใหม่จะเริ่มหน้าร้านที่ 0 เสมอ
+    """
     conn = get_connection()
     if conn is None:
         return False, "เชื่อมต่อฐานข้อมูลไม่สำเร็จ"
 
     try:
         cursor = conn.cursor()
+
         cursor.execute(
-            "INSERT INTO products "
-            "(product_id, product_name, price, stock_quantity, display_quantity, image_path) "
-            "VALUES (%s, %s, %s, %s, %s, %s)",
-            (code, name, price, stock, display_qty, main_image),
+            """
+            INSERT INTO products
+                (
+                    product_id,
+                    product_name,
+                    price,
+                    stock_quantity,
+                    display_quantity,
+                    image_path
+                )
+            VALUES (%s, %s, %s, %s, %s, %s)
+            """,
+            (
+                code,
+                name,
+                price,
+                stock,
+                0,
+                main_image,
+            ),
         )
+
         for idx, img in enumerate(gallery_images):
             cursor.execute(
-                "INSERT INTO product_images (product_id, image_data, sort_order) "
-                "VALUES (%s, %s, %s)",
+                """
+                INSERT INTO product_images
+                    (product_id, image_data, sort_order)
+                VALUES (%s, %s, %s)
+                """,
                 (code, img, idx),
             )
+
         conn.commit()
         cursor.close()
         return True, None
+
     except Error as e:
         conn.rollback()
         return False, str(e)
+
     finally:
         conn.close()
 
 
 def update_product_db(
-    code: str, new_code: str, name: str, price: float, stock: int, display_qty: int,
-    main_image: bytes | None, new_gallery_images: list[bytes],
+    code: str,
+    new_code: str,
+    name: str,
+    price: float,
+    stock: int,
+    display_qty: int,
+    main_image: bytes | None,
+    new_gallery_images: list[bytes],
 ):
     """
-    แก้ไขข้อมูลสินค้า + เพิ่มรูปภาพใหม่ (ถ้ามี) ลง product_images
-    main_image = None หมายถึง "ไม่เปลี่ยนรูปหลัก"
-    คืนค่า (success: bool, error_message: str | None)
+    แก้ไขข้อมูลสินค้า + เพิ่มรูปภาพใหม่
+
+    display_qty รับไว้เพื่อ compatibility กับโค้ดหน้าเดิม
+    แต่จะไม่ถูกแก้จากหน้านี้เด็ดขาด
+
+    จำนวนวางขายหน้าร้านถูกเก็บใน storefront_products
+    และต้องจัดการจากหน้าร้านเท่านั้น
     """
     conn = get_connection()
     if conn is None:
@@ -144,51 +362,117 @@ def update_product_db(
 
         if main_image is not None:
             cursor.execute(
-                "UPDATE products SET product_id=%s, product_name=%s, price=%s, "
-                "stock_quantity=%s, display_quantity=%s, image_path=%s "
-                "WHERE product_id=%s",
-                (new_code, name, price, stock, display_qty, main_image, code),
+                """
+                UPDATE products
+                SET
+                    product_id = %s,
+                    product_name = %s,
+                    price = %s,
+                    stock_quantity = %s,
+                    image_path = %s
+                WHERE product_id = %s
+                """,
+                (
+                    new_code,
+                    name,
+                    price,
+                    stock,
+                    main_image,
+                    code,
+                ),
             )
         else:
             cursor.execute(
-                "UPDATE products SET product_id=%s, product_name=%s, price=%s, "
-                "stock_quantity=%s, display_quantity=%s "
-                "WHERE product_id=%s",
-                (new_code, name, price, stock, display_qty, code),
+                """
+                UPDATE products
+                SET
+                    product_id = %s,
+                    product_name = %s,
+                    price = %s,
+                    stock_quantity = %s
+                WHERE product_id = %s
+                """,
+                (
+                    new_code,
+                    name,
+                    price,
+                    stock,
+                    code,
+                ),
+            )
+
+        # ถ้าเปลี่ยนรหัสสินค้า และสินค้านี้มีอยู่หน้าร้าน
+        # ต้องเปลี่ยน product_id ใน storefront_products ตามด้วย
+        if new_code != code:
+            cursor.execute(
+                """
+                UPDATE storefront_products
+                SET product_id = %s
+                WHERE product_id = %s
+                """,
+                (new_code, code),
             )
 
         for img in new_gallery_images:
             cursor.execute(
-                "INSERT INTO product_images (product_id, image_data, sort_order) "
-                "SELECT %s, %s, COALESCE(MAX(sort_order), -1) + 1 "
-                "FROM product_images WHERE product_id = %s",
+                """
+                INSERT INTO product_images
+                    (product_id, image_data, sort_order)
+                SELECT
+                    %s,
+                    %s,
+                    COALESCE(MAX(sort_order), -1) + 1
+                FROM product_images
+                WHERE product_id = %s
+                """,
                 (new_code, img, new_code),
             )
 
         conn.commit()
         cursor.close()
         return True, None
+
     except Error as e:
         conn.rollback()
         return False, str(e)
+
     finally:
         conn.close()
 
 
 def delete_product_db(code: str):
-    """ลบสินค้า (รูปภาพใน product_images ถูกลบตามอัตโนมัติจาก ON DELETE CASCADE)"""
+    """
+    ลบสินค้า
+
+    ลบรายการหน้าร้านของสินค้านี้ก่อน แล้วจึงลบสินค้า
+    """
     conn = get_connection()
     if conn is None:
         return False, "เชื่อมต่อฐานข้อมูลไม่สำเร็จ"
 
     try:
         cursor = conn.cursor()
-        cursor.execute("DELETE FROM products WHERE product_id = %s", (code,))
+
+        cursor.execute(
+            """
+            DELETE FROM storefront_products
+            WHERE product_id = %s
+            """,
+            (code,),
+        )
+
+        cursor.execute(
+            "DELETE FROM products WHERE product_id = %s",
+            (code,),
+        )
+
         conn.commit()
         cursor.close()
         return True, None
+
     except Error as e:
         conn.rollback()
         return False, str(e)
+
     finally:
         conn.close()
