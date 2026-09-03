@@ -5,6 +5,7 @@ from products import (
     load_products_from_db,
     load_storefront_product_ids,
     add_storefront_products_db,
+    update_storefront_quantity_db,
 )
 
 # =========================================================
@@ -390,20 +391,18 @@ st.write("")
 # =========================================================
 
 col_widths = [
-    1,     # ลำดับ
-    1,     # รูป
     1,     # รหัส
+    1,     # รูป
     2.5,   # สินค้า
     1,     # ราคา
-    1.2,   # จำนวน
+    1.8,   # จำนวนหน้าร้าน
     1.2,   # ขายแล้ว
     1.2,   # ยอดขาย
 ]
 
 headers = [
-    "ลำดับ",
-    "รูป",
     "รหัส",
+    "รูป",
     "สินค้า",
     "ราคาขาย",
     "หน้าร้าน",
@@ -414,7 +413,6 @@ headers = [
 header_cols = st.columns(col_widths)
 
 for c, h in zip(header_cols, headers):
-
     c.markdown(
         f'<div class="row-header">{h}</div>',
         unsafe_allow_html=True,
@@ -426,47 +424,67 @@ for c, h in zip(header_cols, headers):
 
 if not filtered_df.empty:
 
-    for display_idx, (_, row) in enumerate(
-        filtered_df.reset_index(drop=True).iterrows(),
-        start=1,
-    ):
+    for _, row in filtered_df.iterrows():
 
         cols = st.columns(col_widths)
 
-        # ลำดับ
-        cols[0].write(display_idx)
+        # รหัส
+        cols[0].write(
+            row["รหัสสินค้า"]
+        )
 
         # รูปภาพ
         with cols[1]:
-
             if row["รูปภาพ"] is not None:
                 st.image(
                     row["รูปภาพ"],
                     width=60,
                 )
 
-        # รหัส
-        cols[2].write(
-            row["รหัสสินค้า"]
-        )
-
         # ชื่อสินค้า
-        cols[3].write(
+        cols[2].write(
             row["ชื่อสินค้า"]
         )
 
         # ราคาขาย
-        cols[4].write(
+        cols[3].write(
             f"฿{row['ราคาขาย']:,.2f}"
         )
 
         # จำนวนหน้าร้าน
-        cols[5].write(
-            int(row["จำนวนวางขายหน้าร้าน"])
-        )
+        with cols[4]:
+
+            current_qty = int(
+                row["จำนวนวางขายหน้าร้าน"]
+            )
+
+            new_qty = st.number_input(
+                "",
+                min_value=0,
+                value=current_qty,
+                step=1,
+                key=f"storefront_qty_{row['รหัสสินค้า']}",
+                label_visibility="collapsed",
+            )
+
+            if new_qty != current_qty:
+
+                success, error = (
+                    update_storefront_quantity_db(
+                        row["รหัสสินค้า"],
+                        new_qty,
+                    )
+                )
+
+                if success:
+                    st.rerun()
+                else:
+                    st.error(
+                        f"บันทึกจำนวนไม่สำเร็จ: {error}"
+                    )
 
         # ขายแล้ว
-        cols[6].write(
+        cols[5].write(
             int(row["ขายออกไปแล้ว"])
         )
 
@@ -476,7 +494,7 @@ if not filtered_df.empty:
             * row["ขายออกไปแล้ว"]
         )
 
-        cols[7].write(
+        cols[6].write(
             f"฿{sales_amount:,.2f}"
         )
 
