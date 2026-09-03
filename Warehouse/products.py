@@ -46,12 +46,63 @@ def _ensure_storefront_table(conn) -> None:
     cursor = conn.cursor()
 
     cursor.execute(
+    """
+    CREATE TABLE IF NOT EXISTS storefront_products (
+        product_id VARCHAR(50) PRIMARY KEY,
+        display_quantity INT NOT NULL DEFAULT 0,
+
+        promotion_type VARCHAR(20) NOT NULL DEFAULT 'none',
+        promotion_value DECIMAL(10,2) NOT NULL DEFAULT 0,
+        promotion_active TINYINT(1) NOT NULL DEFAULT 0,
+
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )
+    """
+)
+
+# ---------------------------------------------------------
+# เพิ่ม column ให้ตารางเดิมที่สร้างไว้แล้ว
+# ป้องกันกรณี storefront_products มีอยู่ก่อนหน้านี้
+# ---------------------------------------------------------
+
+cursor.execute(
+    """
+    SELECT COLUMN_NAME
+    FROM INFORMATION_SCHEMA.COLUMNS
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'storefront_products'
+    """
+)
+
+existing_columns = {
+    row[0]
+    for row in cursor.fetchall()
+}
+
+if "promotion_type" not in existing_columns:
+    cursor.execute(
         """
-        CREATE TABLE IF NOT EXISTS storefront_products (
-            product_id VARCHAR(50) PRIMARY KEY,
-            display_quantity INT NOT NULL DEFAULT 0,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
+        ALTER TABLE storefront_products
+        ADD COLUMN promotion_type VARCHAR(20)
+        NOT NULL DEFAULT 'none'
+        """
+    )
+
+if "promotion_value" not in existing_columns:
+    cursor.execute(
+        """
+        ALTER TABLE storefront_products
+        ADD COLUMN promotion_value DECIMAL(10,2)
+        NOT NULL DEFAULT 0
+        """
+    )
+
+if "promotion_active" not in existing_columns:
+    cursor.execute(
+        """
+        ALTER TABLE storefront_products
+        ADD COLUMN promotion_active TINYINT(1)
+        NOT NULL DEFAULT 0
         """
     )
 
@@ -582,6 +633,416 @@ def update_storefront_quantity_db(
                 new_stock,
                 product_id,
             ),
+        )
+
+        conn.commit()
+
+        cursor.close()
+
+        return True, None
+
+    except Error as e:
+
+        conn.rollback()
+
+        return False, str(e)
+
+    finally:
+
+        conn.close()
+
+def get_storefront_product_db(product_id: str):
+    """
+    ดึงข้อมูลสินค้า + จำนวนหน้าร้าน + โปรโมชั่น
+    สำหรับ Popup แก้ไขหน้าร้าน
+    """
+
+    conn = get_connection()
+
+    if conn is None:
+        return None, "เชื่อมต่อฐานข้อมูลไม่สำเร็จ"
+
+    try:
+        _ensure_storefront_table(conn)
+        conn.commit()
+
+        cursor = conn.cursor(dictionary=True)
+
+        cursor.execute(
+            """
+            SELECT
+                p.product_id,
+                p.product_name,
+                p.price,
+                p.stock_quantity,
+
+                COALESCE(
+                    sp.display_quantity,
+                    0
+                ) AS display_quantity,
+
+                COALESCE(
+                    sp.promotion_type,
+                    'none'
+                ) AS promotion_type,
+
+                COALESCE(
+                    sp.promotion_value,
+                    0
+                ) AS promotion_value,
+
+                COALESCE(
+                    sp.promotion_active,
+                    0
+                ) AS promotion_active
+
+            FROM products p
+
+            LEFT JOIN storefront_products sp
+                ON sp.product_id = p.product_id
+
+            WHERE p.product_id = %s
+            """,
+            (product_id,),
+        )
+
+        row = cursor.fetchone()
+
+        cursor.close()
+
+        if row is None:
+            return None, "ไม่พบสินค้านี้ในระบบ"
+
+        return row, None
+
+    except Error as e:
+
+        return None, str(e)
+
+    finally:
+
+        conn.close()
+
+def update_storefront_product_db(
+    product_id: str,
+    new_quantity: int,
+    promotion_type: str,
+    promotion_value: float,
+    promotion_active: bool,
+):
+    """
+    แก้ไขจำนวนสินค้าหน้าร้าน + โปรโมชั่น
+
+    การเปลี่ยนจำนวนหน้าร้านจะปรับ stock_quantity
+    ตามส่วนต่างของจำนวนเดิมกับจำนวนใหม่
+    """
+
+    if new_quantity < 0:
+        return False, "จำนวนหน้าร้านต้องไม่ติดลบ"
+
+    promotion_type = str(
+        promotion_type or "none"
+    ).lower()
+
+    promotion_value = float(
+        promotion_value or 0
+    )
+
+    if promotion_type == "percent":
+
+        if promotion_value < 0 or promotion_value > 100:
+            return (
+                False,
+                "ส่วนลดเปอร์เซ็นต์ต้องอยู่ระหว่าง 0-100%"
+            )
+
+    elif promotion_type == "amount":
+
+        if promotion_value < 0:
+            return (
+                False,
+                "จำนวนเงินส่วนลดต้องไม่ติดลบ"
+            )
+
+    else:
+
+        promotion_type = "none"
+        promotion_value = 0
+
+    conn = get_connection()
+
+    if conn is None:
+        return False, "เชื่อมต่อฐานข้อมูลไม่สำเร็จ"
+
+    try:
+
+        cursor = conn.cursor()
+
+        # -------------------------------------------------
+        # Lock ข้อมูลก่อนแก้
+        # -------------------------------------------------
+
+        cursor.execute(
+            """
+            SELECT
+                p.stock_quantity,
+
+                COALESCE(
+                    sp.display_quantity,
+                    0
+                ) AS display_quantity,
+
+                p.price
+
+            FROM products p
+
+            LEFT JOIN storefront_products sp
+                ON sp.product_id = p.product_id
+
+            WHERE p.product_id = %s
+
+            FOR UPDATE
+            """,
+            (product_id,),
+        )
+
+        row = cursor.fetchone()
+
+        if row is None:
+            conn.rollback()
+            cursor.close()
+
+            return False, "ไม่พบสินค้านี้ในระบบ"
+
+        current_stock = int(
+            row[0] or 0
+        )
+
+        current_display = int(
+            row[1] or 0
+        )
+
+        price = float(
+            row[2] or 0
+        )
+
+        # -------------------------------------------------
+        # คำนวณส่วนต่าง
+        # -------------------------------------------------
+
+        difference = (
+            new_quantity
+            - current_display
+        )
+
+        # เอาของจากคลังไปวางหน้าร้าน
+        if difference > 0:
+
+            if difference > current_stock:
+
+                conn.rollback()
+                cursor.close()
+
+                return (
+                    False,
+                    f"สินค้าในคลังไม่พอ "
+                    f"(มีเหลือ {current_stock} ชิ้น)"
+                )
+
+            new_stock = (
+                current_stock
+                - difference
+            )
+
+        # เอาของจากหน้าร้านกลับเข้าคลัง
+        else:
+
+            new_stock = (
+                current_stock
+                + abs(difference)
+            )
+
+        # -------------------------------------------------
+        # ตรวจสอบส่วนลด
+        # -------------------------------------------------
+
+        if promotion_type == "amount":
+
+            if promotion_value > price:
+
+                conn.rollback()
+                cursor.close()
+
+                return (
+                    False,
+                    "ส่วนลดต้องไม่มากกว่าราคาสินค้า"
+                )
+
+        # -------------------------------------------------
+        # บันทึก storefront
+        # -------------------------------------------------
+
+        cursor.execute(
+            """
+            INSERT INTO storefront_products
+            (
+                product_id,
+                display_quantity,
+                promotion_type,
+                promotion_value,
+                promotion_active
+            )
+
+            VALUES (%s, %s, %s, %s, %s)
+
+            ON DUPLICATE KEY UPDATE
+
+                display_quantity =
+                    VALUES(display_quantity),
+
+                promotion_type =
+                    VALUES(promotion_type),
+
+                promotion_value =
+                    VALUES(promotion_value),
+
+                promotion_active =
+                    VALUES(promotion_active)
+            """,
+            (
+                product_id,
+                new_quantity,
+                promotion_type,
+                promotion_value,
+                1 if promotion_active else 0,
+            ),
+        )
+
+        # -------------------------------------------------
+        # ปรับจำนวนในคลัง
+        # -------------------------------------------------
+
+        cursor.execute(
+            """
+            UPDATE products
+            SET stock_quantity = %s
+            WHERE product_id = %s
+            """,
+            (
+                new_stock,
+                product_id,
+            ),
+        )
+
+        conn.commit()
+
+        cursor.close()
+
+        return True, None
+
+    except Error as e:
+
+        conn.rollback()
+
+        return False, str(e)
+
+    finally:
+
+        conn.close()
+
+def remove_storefront_product_db(
+    product_id: str
+):
+    """
+    เอาสินค้าออกจากหน้าร้าน
+
+    จำนวนสินค้าที่อยู่บนหน้าร้าน
+    จะถูกนำกลับเข้าคลัง
+
+    ไม่ได้ลบสินค้าออกจาก products
+    """
+
+    conn = get_connection()
+
+    if conn is None:
+        return False, "เชื่อมต่อฐานข้อมูลไม่สำเร็จ"
+
+    try:
+
+        cursor = conn.cursor()
+
+        # -------------------------------------------------
+        # อ่านจำนวนหน้าร้านและ stock ปัจจุบัน
+        # -------------------------------------------------
+
+        cursor.execute(
+            """
+            SELECT
+                p.stock_quantity,
+                COALESCE(
+                    sp.display_quantity,
+                    0
+                ) AS display_quantity
+
+            FROM products p
+
+            LEFT JOIN storefront_products sp
+                ON sp.product_id = p.product_id
+
+            WHERE p.product_id = %s
+
+            FOR UPDATE
+            """,
+            (product_id,),
+        )
+
+        row = cursor.fetchone()
+
+        if row is None:
+            conn.rollback()
+            cursor.close()
+
+            return False, "ไม่พบสินค้านี้ในระบบ"
+
+        stock_quantity = int(
+            row[0] or 0
+        )
+
+        display_quantity = int(
+            row[1] or 0
+        )
+
+        # -------------------------------------------------
+        # คืนของจากหน้าร้านกลับเข้าคลัง
+        # -------------------------------------------------
+
+        new_stock = (
+            stock_quantity
+            + display_quantity
+        )
+
+        cursor.execute(
+            """
+            UPDATE products
+            SET stock_quantity = %s
+            WHERE product_id = %s
+            """,
+            (
+                new_stock,
+                product_id,
+            ),
+        )
+
+        # -------------------------------------------------
+        # ลบออกจากหน้าร้าน
+        # -------------------------------------------------
+
+        cursor.execute(
+            """
+            DELETE FROM storefront_products
+            WHERE product_id = %s
+            """,
+            (product_id,),
         )
 
         conn.commit()
