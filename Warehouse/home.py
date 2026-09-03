@@ -157,7 +157,7 @@ def add_product_dialog():
 
     # ---------- จำนวนสินค้า และ ราคาขาย ----------
 
-    c1, c2, c3 = st.columns(3)
+    c1, c2 = st.columns(2)
 
     with c1:
         stock = st.number_input(
@@ -168,14 +168,6 @@ def add_product_dialog():
         )
 
     with c2:
-        display_qty = st.number_input(
-            "จำนวนวางขายหน้าร้าน",
-            min_value=0,
-            step=1,
-            value=0
-        )
-
-    with c3:
         price = st.number_input(
             "ราคาขาย (บาท)",
             min_value=0.0,
@@ -234,7 +226,7 @@ def add_product_dialog():
                     name=name.strip(),
                     price=float(price),
                     stock=int(stock),
-                    display_qty=int(display_qty),
+                    display_qty=0,
                     main_image=main_bytes,
                     gallery_images=gallery_bytes,
                 )
@@ -279,10 +271,6 @@ def edit_product_dialog(code):
     row = df[df["รหัสสินค้า"] == code]
 
     if row.empty:
-
-        st.error(
-            "ไม่พบสินค้านี้ในระบบแล้ว"
-        )
 
         if st.button("ปิด"):
 
@@ -385,7 +373,7 @@ def edit_product_dialog(code):
 
     # ---------- จำนวนสินค้า และ ราคาขาย ----------
 
-    c1, c2, c3 = st.columns(3)
+    c1, c2 = st.columns(2)
 
     with c1:
 
@@ -397,15 +385,6 @@ def edit_product_dialog(code):
         )
 
     with c2:
-
-        display_qty = st.number_input(
-            "จำนวนวางขายหน้าร้าน",
-            min_value=0,
-            step=1,
-            value=int(row["จำนวนวางขายหน้าร้าน"])
-        )
-
-    with c3:
 
         price = st.number_input(
             "ราคาขาย (บาท)",
@@ -474,7 +453,7 @@ def edit_product_dialog(code):
                     name=name.strip(),
                     price=float(price),
                     stock=int(stock),
-                    display_qty=int(display_qty),
+                    display_qty=int(row["จำนวนวางขายหน้าร้าน"]),
                     main_image=main_bytes,
                     new_gallery_images=new_gallery_bytes,
                 )
@@ -657,7 +636,7 @@ for c, h in zip(
 
 # ---------- ข้อมูล ----------
 
-if filtered_df.empty:
+if not filtered_df.empty:
 
     for _, row in filtered_df.iterrows():
 
