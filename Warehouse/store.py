@@ -82,12 +82,154 @@ st.markdown(
 # =========================================================
 # ข้อมูลสินค้า
 # =========================================================
-# หมายเหตุ: ไม่สร้าง st.session_state.products ที่นี่แล้ว เพราะ app.py สร้างไว้ให้
-# ก่อนเรียกหน้านี้เสมอ (ใช้ schema เดียวกับ home.py และ sales.py แล้ว
-# จึงไม่มีปัญหาคอลัมน์ "ราคาขาย" หายอีกต่อไป)
-# ภายหลังส่วนนี้จะเปลี่ยนไปดึงจาก MySQL
+# หมายเหตุ: app.py สร้าง st.session_state.products ไว้ให้แล้ว
+# ก่อนเรียกหน้านี้
 
 df = st.session_state.products.copy()
+
+# =========================================================
+# state ของหน้าร้าน
+# =========================================================
+# ใช้รหัสสินค้าเป็นตัวระบุว่าสินค้าใดถูกเพิ่มเข้ามาในหน้าร้านแล้ว
+# สินค้าที่มีจำนวนวางขายหน้าร้าน > 0 เดิม จะถือว่าอยู่หน้าร้านอยู่แล้ว
+if "storefront_codes" not in st.session_state:
+    st.session_state.storefront_codes = set(
+        df.loc[
+            df["จำนวนวางขายหน้าร้าน"].fillna(0).astype(int) > 0,
+            "รหัสสินค้า"
+        ].tolist()
+    )
+
+# =========================================================
+# ป็อปอัป: เพิ่มรายการจากคลัง
+# =========================================================
+
+@st.dialog("➕ เพิ่มรายการหน้าร้าน")
+def add_storefront_items_dialog():
+
+    st.write("**เลือกสินค้าจากคลัง**")
+    st.caption("สามารถเลือกได้หลายรายการ แล้วกดเพิ่มพร้อมกันได้")
+
+    search_term = st.text_input(
+        "🔍 ค้นหาสินค้า",
+        placeholder="ค้นหาด้วยรหัสสินค้า หรือชื่อสินค้า...",
+        key="storefront_add_search",
+    )
+
+    # สินค้าที่อยู่หน้าร้านแล้ว ไม่ต้องแสดงให้เลือกซ้ำ
+    available_df = df[
+        ~df["รหัสสินค้า"].isin(st.session_state.storefront_codes)
+        & (
+            df["จำนวนในคลัง"].fillna(0).astype(int) > 0
+        )
+    ].copy()
+
+    # ค้นหาภายใน Popup
+    if search_term:
+        mask = (
+            available_df["รหัสสินค้า"].str.contains(
+                search_term,
+                case=False,
+                na=False,
+            )
+            |
+            available_df["ชื่อสินค้า"].str.contains(
+                search_term,
+                case=False,
+                na=False,
+            )
+        )
+
+        available_df = available_df[mask]
+
+    st.write("")
+
+    # ใช้ form เพื่อให้ติ๊กหลายรายการได้ แล้วกดเพิ่มครั้งเดียว
+    with st.form("add_storefront_form"):
+
+        selected_codes = []
+
+        if available_df.empty:
+
+            st.info("ไม่พบสินค้าที่สามารถเพิ่มเข้าหน้าร้านได้")
+
+        else:
+
+            # หัวรายการ
+            header_cols = st.columns([0.6, 1.0, 1.1, 2.5, 1.2])
+
+            header_cols[0].write("")
+            header_cols[1].markdown("**รูป**")
+            header_cols[2].markdown("**รหัส**")
+            header_cols[3].markdown("**สินค้า**")
+            header_cols[4].markdown("**ในคลัง**")
+
+            for _, row in available_df.iterrows():
+
+                cols = st.columns([0.6, 1.0, 1.1, 2.5, 1.2])
+
+                with cols[0]:
+                    selected = st.checkbox(
+                        "",
+                        key=f"select_storefront_{row['รหัสสินค้า']}",
+                    )
+
+                with cols[1]:
+                    if row["รูปภาพ"] is not None:
+                        st.image(
+                            row["รูปภาพ"],
+                            width=55,
+                        )
+
+                cols[2].write(
+                    row["รหัสสินค้า"]
+                )
+
+                cols[3].write(
+                    row["ชื่อสินค้า"]
+                )
+
+                cols[4].write(
+                    int(row["จำนวนในคลัง"])
+                )
+
+                if selected:
+                    selected_codes.append(
+                        row["รหัสสินค้า"]
+                    )
+
+        st.write("")
+
+        b1, b2 = st.columns(2)
+
+        with b1:
+            add_clicked = st.form_submit_button(
+                "➕ เพิ่มรายการที่เลือก",
+                use_container_width=True,
+            )
+
+        with b2:
+            cancel_clicked = st.form_submit_button(
+                "ยกเลิก",
+                use_container_width=True,
+            )
+
+        if add_clicked:
+
+            if not selected_codes:
+                st.warning("กรุณาเลือกสินค้าอย่างน้อย 1 รายการ")
+
+            else:
+
+                st.session_state.storefront_codes.update(
+                    selected_codes
+                )
+
+                st.rerun()
+
+        if cancel_clicked:
+            st.rerun()
+
 
 # =========================================================
 # หัวข้อ
@@ -99,18 +241,28 @@ st.markdown(
 )
 
 # =========================================================
+# สินค้าที่อยู่ในหน้าร้าน
+# =========================================================
+
+storefront_df = df[
+    df["รหัสสินค้า"].isin(
+        st.session_state.storefront_codes
+    )
+].copy()
+
+# =========================================================
 # การ์ดสรุป
 # =========================================================
 
-total_products = len(df)
+total_products = len(storefront_df)
 
 total_display = int(
-    df["จำนวนวางขายหน้าร้าน"].sum()
-) if not df.empty else 0
+    storefront_df["จำนวนวางขายหน้าร้าน"].sum()
+) if not storefront_df.empty else 0
 
 total_sales = int(
-    (df["ราคาขาย"] * df["ขายออกไปแล้ว"]).sum()
-) if not df.empty else 0
+    (storefront_df["ราคาขาย"] * storefront_df["ขายออกไปแล้ว"]).sum()
+) if not storefront_df.empty else 0
 
 col1, col2, col3 = st.columns(3)
 
@@ -161,24 +313,24 @@ search_term = st.text_input(
 if search_term:
 
     mask = (
-        df["รหัสสินค้า"].str.contains(
+        storefront_df["รหัสสินค้า"].str.contains(
             search_term,
             case=False,
             na=False
         )
         |
-        df["ชื่อสินค้า"].str.contains(
+        storefront_df["ชื่อสินค้า"].str.contains(
             search_term,
             case=False,
             na=False
         )
     )
 
-    filtered_df = df[mask]
+    filtered_df = storefront_df[mask]
 
 else:
 
-    filtered_df = df
+    filtered_df = storefront_df
 
 st.write("")
 
@@ -187,7 +339,7 @@ st.write("")
 # =========================================================
 
 col_widths = [
-    1,   # ลำดับ
+    1,     # ลำดับ
     1,     # รูป
     1,     # รหัส
     2.5,   # สินค้า
@@ -280,3 +432,22 @@ else:
         cols[7].write(
             f"฿{sales_amount:,.2f}"
         )
+
+# =========================================================
+# ปุ่มเพิ่มรายการ
+# =========================================================
+
+st.write("")
+
+spacer, btn_col = st.columns(
+    [5, 1.3]
+)
+
+with btn_col:
+
+    if st.button(
+        "➕ เพิ่มรายการ",
+        use_container_width=True,
+        type="primary",
+    ):
+        add_storefront_items_dialog()
