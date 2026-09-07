@@ -83,6 +83,26 @@ def verify_login(username, password):
 
     return None
 
+def _debug_check_secret_hash(secret_key: str):
+    h = st.secrets[secret_key]["password_hash"]
+
+    st.write(f"DEBUG [{secret_key}] type:", type(h).__name__)
+    st.write(f"DEBUG [{secret_key}] length:", len(h))
+    st.write(f"DEBUG [{secret_key}] prefix:", repr(h[:7]))
+    st.write(
+        f"DEBUG [{secret_key}] has b-prefix bug:",
+        h.startswith("b'") or h.startswith('b"'),
+    )
+    st.write(
+        f"DEBUG [{secret_key}] has stray whitespace:",
+        h != h.strip(),
+    )
+    st.write("---")
+
+
+_debug_check_secret_hash("admin1")
+_debug_check_secret_hash("admin2")
+
 
 def logout():
     st.session_state["authenticated"] = False
