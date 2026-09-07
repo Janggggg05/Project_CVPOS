@@ -98,7 +98,26 @@ st.markdown(
         border-radius: 14px;
         padding: 20px;
         text-align: center;
-        min-height: 180px;
+        box-sizing: border-box;
+    }
+
+    /* อันดับ 1 สูงสุดและอยู่ตรงกลาง */
+    .podium-card.rank-1 {
+        min-height: 280px;
+        margin-top: 0;
+        padding-top: 28px;
+    }
+
+    /* อันดับ 2 อยู่ซ้าย */
+    .podium-card.rank-2 {
+        min-height: 240px;
+        margin-top: 40px;
+    }
+
+    /* อันดับ 3 อยู่ขวา */
+    .podium-card.rank-3 {
+        min-height: 210px;
+        margin-top: 70px;
     }
 
     .podium-rank {
@@ -110,6 +129,10 @@ st.markdown(
         font-size: 20px;
         font-weight: 700;
         margin-top: 8px;
+    }
+
+    .podium-code {
+        margin-top: 4px;
     }
 
     .podium-value {
@@ -157,11 +180,21 @@ def render_sales_page():
         * sales_data["จำนวนขาย"]
     )
 
-    # เรียงจากยอดขายสูงสุด
+    # เรียงสินค้าขายดีจากจำนวนชิ้นที่ขายก่อน
+    # ถ้าจำนวนชิ้นเท่ากัน ใช้ยอดขายเป็นตัวตัดสิน
     ranking_df = sales_data.sort_values(
-        "ยอดขาย",
-        ascending=False
+        ["จำนวนขาย", "ยอดขาย"],
+        ascending=[False, False],
+        kind="stable",
     ).reset_index(drop=True)
+
+    # อันดับจริง ใช้ competition ranking
+    # เช่น 10, 10, 5 จะเป็น 1, 1, 3
+    ranking_df["อันดับจริง"] = (
+        ranking_df["จำนวนขาย"]
+        .rank(method="min", ascending=False)
+        .astype(int)
+    )
 
     # =========================================================
     # หัวข้อ
@@ -184,12 +217,14 @@ def render_sales_page():
         sales_data["จำนวนขาย"].sum()
     ) if not sales_data.empty else 0
 
-    total_products = len(
-        sales_data
-    )
+    # จำนวนชนิดสินค้าที่ "ขายออกจริง"
+    # ไม่ใช่จำนวนสินค้าทั้งหมดในคลัง
+    sold_products = sales_data[sales_data["จำนวนขาย"] > 0]
+
+    total_products = len(sold_products)
 
     average_sales = (
-        total_sales / total_products
+        sold_products["ยอดขาย"].sum() / total_products
         if total_products > 0
         else 0
     )
@@ -244,43 +279,37 @@ def render_sales_page():
 
     st.subheader("🏆 สินค้าขายดีอันดับ 1–3")
 
-    top3 = ranking_df.head(3)
+    # จัดอันดับเฉพาะสินค้าที่ขายออกจริง
+    # ถ้ายังไม่มีการขาย จะไม่เอาสินค้า 0 ชิ้นมาจัดอันดับมั่ว ๆ
+    sold_ranking = ranking_df[ranking_df["จำนวนขาย"] > 0].copy()
+    top3 = sold_ranking.head(3)
 
-    # จัดลำดับการแสดงผลให้เป็น
-    # อันดับ 2 | อันดับ 1 | อันดับ 3
-    podium_order = [1, 0, 2]
+    if top3.empty:
+        st.info("ยังไม่มีข้อมูลการขาย จึงยังจัดอันดับ Top 3 ไม่ได้")
+    else:
+        # โพเดียม: อันดับ 2 | อันดับ 1 | อันดับ 3
+        podium_order = [1, 0, 2]
+        medals = ["🥇", "🥈", "🥉"]
 
-    podium_cols = st.columns(3)
+        podium_cols = st.columns(3)
 
-    medals = ["🥇", "🥈", "🥉"]
+        for col, index in zip(podium_cols, podium_order):
+            if index >= len(top3):
+                continue
 
-    for col, index in zip(
-        podium_cols,
-        podium_order
-    ):
+            row = top3.iloc[index]
 
-        if index >= len(top3):
-            continue
-
-        row = top3.iloc[index]
-
-        rank = index + 1
-
-        with col:
-
-            # หมายเหตุ: ห้ามเยื้อง (indent) บรรทัดใดๆ ในสตริง HTML นี้
-            # เพราะ Markdown จะตีความบรรทัดที่ขึ้นต้นด้วยช่องว่าง >=4 ตัว
-            # ว่าเป็น code block แล้วแสดงแท็ก HTML ดิบๆ แทนที่จะ render
-            st.markdown(
-                f"""<div class="podium-card">
-<div class="podium-rank">{medals[rank - 1]}</div>
+            with col:
+                st.markdown(
+                    f"""<div class="podium-card rank-{index + 1}">
+<div class="podium-rank">{medals[index]}</div>
 <div class="podium-name">{row["ชื่อสินค้า"]}</div>
-<div>รหัส {row["รหัสสินค้า"]}</div>
+<div class="podium-code">รหัส {row["รหัสสินค้า"]}</div>
 <div class="podium-value">ขายได้ {int(row["จำนวนขาย"]):,} ชิ้น</div>
 <div class="podium-value">ยอดขาย ฿{row["ยอดขาย"]:,.2f}</div>
 </div>""",
-                unsafe_allow_html=True,
-            )
+                    unsafe_allow_html=True,
+                )
 
     st.write("")
 
@@ -414,10 +443,7 @@ def render_sales_page():
     ranking_display.insert(
         0,
         "อันดับ",
-        range(
-            1,
-            len(ranking_display) + 1
-        )
+        ranking_df["อันดับจริง"].tolist()
     )
 
     ranking_display["ราคาขาย"] = ranking_display[
@@ -453,7 +479,12 @@ def render_sales_page():
 
     # ---------- CSV ----------
 
-    csv_data = ranking_df.to_csv(
+    export_ranking_df = ranking_df.drop(
+        columns=["อันดับจริง"],
+        errors="ignore"
+    )
+
+    csv_data = export_ranking_df.to_csv(
         index=False
     ).encode("utf-8-sig")
 
@@ -466,13 +497,16 @@ def render_sales_page():
         engine="openpyxl"
     ) as writer:
 
-        ranking_df.to_excel(
+        export_ranking_df.to_excel(
             writer,
             index=False,
             sheet_name="รายงานยอดขาย"
         )
 
-        top3.to_excel(
+        top3.drop(
+            columns=["อันดับจริง"],
+            errors="ignore"
+        ).to_excel(
             writer,
             index=False,
             sheet_name="Top 3"
