@@ -233,46 +233,54 @@ def _fetch_sales_trend(
         cursor = conn.cursor(dictionary=True)
 
         if period_key == "วันนี้":
-            select_period = "HOUR(sale_date)"
-            group_period = "HOUR(sale_date)"
+            period_expr = "HOUR(sale_date)"
+            group_expr = "HOUR(sale_date)"
 
         elif period_key == "ปีนี้":
-            # หมายเหตุ: ต้อง escape % เป็น %% เพราะ mysql-connector
-            # ใช้ %s เป็น placeholder พารามิเตอร์ (pyformat style)
-            # ถ้าเขียน %Y/%m ตรงๆ driver จะพยายามตีความเป็นส่วนหนึ่ง
-            # ของการแทนค่าพารามิเตอร์ ทำให้ SQL ที่ส่งไปจริงผิดเพี้ยน
-            # และ MySQL ตอบกลับเป็น syntax error (ProgrammingError)
-            select_period = (
-                "DATE_FORMAT(sale_date, '%%Y-%%m-01')"
-            )
-            group_period = (
-                "YEAR(sale_date), MONTH(sale_date)"
-            )
+            # ไม่ใช้ DATE_FORMAT('%Y-%m-01') เพราะ %Y/%m
+            # อาจชนกับ parameter placeholder ของ mysql.connector
+            period_expr = "YEAR(sale_date) * 100 + MONTH(sale_date)"
+            group_expr = "YEAR(sale_date), MONTH(sale_date)"
 
         else:
-            select_period = "DATE(sale_date)"
-            group_period = "DATE(sale_date)"
+            period_expr = "DATE(sale_date)"
+            group_expr = "DATE(sale_date)"
 
-        cursor.execute(
-            f"""
+        query = f"""
             SELECT
-                {select_period} AS period,
+                {period_expr} AS period,
                 COALESCE(SUM(total_amount), 0) AS total_sales
             FROM sales
             WHERE sale_date >= %s
               AND sale_date < %s
-            GROUP BY {group_period}
+            GROUP BY {group_expr}
             ORDER BY period
-            """,
+        """
+
+        cursor.execute(
+            query,
             (start_dt, end_dt),
         )
 
         rows = cursor.fetchall()
+        df = pd.DataFrame(rows)
 
-        if not rows:
-            return pd.DataFrame(columns=["period", "total_sales"])
+        if period_key == "ปีนี้" and not df.empty:
+            # เช่น 202609 -> September 2026
+            df["period"] = pd.to_numeric(
+                df["period"],
+                errors="coerce"
+            )
 
-        return pd.DataFrame(rows)
+            df["period"] = pd.to_datetime(
+                df["period"].astype("Int64").astype(str),
+                format="%Y%m",
+                errors="coerce"
+            )
+
+            df = df.dropna(subset=["period"])
+
+        return df
 
     finally:
         try:
