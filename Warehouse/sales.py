@@ -1,7 +1,38 @@
 import streamlit as st
 import pandas as pd
 import matplotlib.pyplot as plt
+import matplotlib.font_manager as fm
 from io import BytesIO
+import os
+
+# =========================================================
+# ตั้งค่าฟอนต์ไทยสำหรับ matplotlib
+# =========================================================
+FONT_PATH = os.path.join(
+    os.path.dirname(__file__),
+    "font",
+    "2.3.2 THSarabanNew.ttf"
+)
+
+thai_font = None
+
+if os.path.exists(FONT_PATH):
+    # ลงทะเบียนฟอนต์กับ matplotlib ก่อน ไม่งั้นจะยังหาไม่เจอ
+    fm.fontManager.addfont(FONT_PATH)
+    thai_font_name = fm.FontProperties(fname=FONT_PATH).get_name()
+
+    # ตั้งเป็นฟอนต์ default ของกราฟทั้งหมด
+    plt.rcParams["font.family"] = thai_font_name
+    plt.rcParams["axes.unicode_minus"] = False
+
+    # เก็บ FontProperties ไว้ใช้ระบุแบบเจาะจงจุดด้วย (กันบางเวอร์ชันของ
+    # matplotlib ไม่หยิบ rcParams ไปใช้กับ title/label อัตโนมัติ)
+    thai_font = fm.FontProperties(fname=FONT_PATH)
+else:
+    st.warning(
+        f"ไม่พบไฟล์ฟอนต์ที่ {FONT_PATH} — กราฟภาษาไทยอาจแสดงเป็นสี่เหลี่ยม "
+        "กรุณาตรวจสอบว่าวางไฟล์ฟอนต์ไว้ในโฟลเดอร์ font/ ถูกต้อง"
+    )
 
 # =========================================================
 # ธีมสีเหลือง-ขาว
@@ -113,13 +144,6 @@ st.markdown(
 @st.fragment
 def render_sales_page():
 
-    # หมายเหตุ: ดึงมาจาก st.session_state.products (ข้อมูลชุดเดียวกับหน้าคลัง/หน้าร้าน)
-    # แทนข้อมูลตัวอย่างแยกต่างหากแบบเดิม เพื่อให้ตัวเลข "ขายออกไปแล้ว" ตรงกันทุกหน้า
-    # ภายหลังจะเปลี่ยนเป็นข้อมูลจาก MySQL
-    #
-    # 1 แถว = สินค้าหนึ่งรายการที่ขาย
-    # =========================================================
-
     products_df = st.session_state.products
 
     sales_data = products_df[
@@ -176,45 +200,37 @@ def render_sales_page():
 
     with col1:
         st.markdown(
-            f"""
-            <div class="metric-card">
-                <h3>ยอดขายรวม</h3>
-                <p>฿{total_sales:,.2f}</p>
-            </div>
-            """,
+            f"""<div class="metric-card">
+<h3>ยอดขายรวม</h3>
+<p>฿{total_sales:,.2f}</p>
+</div>""",
             unsafe_allow_html=True,
         )
 
     with col2:
         st.markdown(
-            f"""
-            <div class="metric-card">
-                <h3>จำนวนสินค้าที่ขาย</h3>
-                <p>{total_items:,}</p>
-            </div>
-            """,
+            f"""<div class="metric-card">
+<h3>จำนวนสินค้าที่ขาย</h3>
+<p>{total_items:,}</p>
+</div>""",
             unsafe_allow_html=True,
         )
 
     with col3:
         st.markdown(
-            f"""
-            <div class="metric-card">
-                <h3>จำนวนสินค้าที่ขายได้</h3>
-                <p>{total_products:,}</p>
-            </div>
-            """,
+            f"""<div class="metric-card">
+<h3>จำนวนสินค้าที่ขายได้</h3>
+<p>{total_products:,}</p>
+</div>""",
             unsafe_allow_html=True,
         )
 
     with col4:
         st.markdown(
-            f"""
-            <div class="metric-card">
-                <h3>ยอดขายเฉลี่ย / สินค้า</h3>
-                <p>฿{average_sales:,.2f}</p>
-            </div>
-            """,
+            f"""<div class="metric-card">
+<h3>ยอดขายเฉลี่ย / สินค้า</h3>
+<p>฿{average_sales:,.2f}</p>
+</div>""",
             unsafe_allow_html=True,
         )
 
@@ -254,32 +270,17 @@ def render_sales_page():
 
         with col:
 
+            # หมายเหตุ: ห้ามเยื้อง (indent) บรรทัดใดๆ ในสตริง HTML นี้
+            # เพราะ Markdown จะตีความบรรทัดที่ขึ้นต้นด้วยช่องว่าง >=4 ตัว
+            # ว่าเป็น code block แล้วแสดงแท็ก HTML ดิบๆ แทนที่จะ render
             st.markdown(
-                f"""
-                <div class="podium-card">
-
-                    <div class="podium-rank">
-                        {medals[rank - 1]}
-                    </div>
-
-                    <div class="podium-name">
-                        {row["ชื่อสินค้า"]}
-                    </div>
-
-                    <div>
-                        รหัส {row["รหัสสินค้า"]}
-                    </div>
-
-                    <div class="podium-value">
-                        ขายได้ {int(row["จำนวนขาย"]):,} ชิ้น
-                    </div>
-
-                    <div class="podium-value">
-                        ยอดขาย ฿{row["ยอดขาย"]:,.2f}
-                    </div>
-
-                </div>
-                """,
+                f"""<div class="podium-card">
+<div class="podium-rank">{medals[rank - 1]}</div>
+<div class="podium-name">{row["ชื่อสินค้า"]}</div>
+<div>รหัส {row["รหัสสินค้า"]}</div>
+<div class="podium-value">ขายได้ {int(row["จำนวนขาย"]):,} ชิ้น</div>
+<div class="podium-value">ยอดขาย ฿{row["ยอดขาย"]:,.2f}</div>
+</div>""",
                 unsafe_allow_html=True,
             )
 
@@ -333,17 +334,23 @@ def render_sales_page():
             compare_df[compare_by],
         )
 
+        # ระบุ fontproperties ตรงๆ ในจุดที่มีข้อความไทย
+        # (กันไว้เผื่อ rcParams ไม่ถูกหยิบไปใช้ในบาง backend/เวอร์ชัน)
         ax.set_title(
-            f"เปรียบเทียบสินค้า : {compare_by}"
+            f"เปรียบเทียบสินค้า : {compare_by}",
+            fontproperties=thai_font,
         )
 
         ax.set_ylabel(
-            compare_by
+            compare_by,
+            fontproperties=thai_font,
         )
 
-        plt.xticks(
+        ax.set_xticklabels(
+            compare_df["ชื่อสินค้า"],
             rotation=30,
-            ha="right"
+            ha="right",
+            fontproperties=thai_font,
         )
 
         plt.tight_layout()
