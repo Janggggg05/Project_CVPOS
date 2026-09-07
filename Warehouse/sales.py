@@ -14,10 +14,6 @@ FONT_PATH = os.path.join(
     "2.3.2 THSarabunNew.ttf"
 )
 
-st.write("DEBUG FONT_PATH:", FONT_PATH)
-st.write("DEBUG exists:", os.path.exists(FONT_PATH))
-thai_font = None
-
 if os.path.exists(FONT_PATH):
     # ลงทะเบียนฟอนต์กับ matplotlib ก่อน ไม่งั้นจะยังหาไม่เจอ
     fm.fontManager.addfont(FONT_PATH)
