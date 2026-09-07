@@ -207,7 +207,11 @@ def _fetch_product_sales(start_dt: datetime, end_dt: datetime):
                 ]
             )
 
-        return pd.DataFrame(rows)
+        df = pd.DataFrame(rows)
+        for col in ("year_value", "month_value"):
+            if col in df.columns:
+                df.drop(columns=[col], inplace=True)
+        return df
 
     finally:
         try:
@@ -233,54 +237,62 @@ def _fetch_sales_trend(
         cursor = conn.cursor(dictionary=True)
 
         if period_key == "วันนี้":
-            period_expr = "HOUR(sale_date)"
-            group_expr = "HOUR(sale_date)"
+            query = """
+                SELECT
+                    HOUR(sale_date) AS period,
+                    COALESCE(SUM(total_amount), 0) AS total_sales
+                FROM sales
+                WHERE sale_date >= %s
+                  AND sale_date < %s
+                GROUP BY HOUR(sale_date)
+                ORDER BY HOUR(sale_date)
+            """
+            cursor.execute(query, (start_dt, end_dt))
+            rows = cursor.fetchall()
 
         elif period_key == "ปีนี้":
-            # ไม่ใช้ DATE_FORMAT('%Y-%m-01') เพราะ %Y/%m
-            # อาจชนกับ parameter placeholder ของ mysql.connector
-            period_expr = "YEAR(sale_date) * 100 + MONTH(sale_date)"
-            group_expr = "YEAR(sale_date), MONTH(sale_date)"
+            # ไม่ใช้ DATE_FORMAT('%Y-%m-01') เพราะ %Y/%m อาจชนกับ
+            # parameter processing ของ mysql.connector
+            query = """
+                SELECT
+                    YEAR(sale_date) AS year_value,
+                    MONTH(sale_date) AS month_value,
+                    COALESCE(SUM(total_amount), 0) AS total_sales
+                FROM sales
+                WHERE sale_date >= %s
+                  AND sale_date < %s
+                GROUP BY YEAR(sale_date), MONTH(sale_date)
+                ORDER BY YEAR(sale_date), MONTH(sale_date)
+            """
+            cursor.execute(query, (start_dt, end_dt))
+            rows = cursor.fetchall()
+
+            # แปลงปี+เดือนเป็น datetime เพื่อให้กราฟใช้แกนเวลาได้
+            for row in rows:
+                row["period"] = datetime(
+                    int(row["year_value"]),
+                    int(row["month_value"]),
+                    1,
+                )
 
         else:
-            period_expr = "DATE(sale_date)"
-            group_expr = "DATE(sale_date)"
+            query = """
+                SELECT
+                    DATE(sale_date) AS period,
+                    COALESCE(SUM(total_amount), 0) AS total_sales
+                FROM sales
+                WHERE sale_date >= %s
+                  AND sale_date < %s
+                GROUP BY DATE(sale_date)
+                ORDER BY DATE(sale_date)
+            """
+            cursor.execute(query, (start_dt, end_dt))
+            rows = cursor.fetchall()
 
-        query = f"""
-            SELECT
-                {period_expr} AS period,
-                COALESCE(SUM(total_amount), 0) AS total_sales
-            FROM sales
-            WHERE sale_date >= %s
-              AND sale_date < %s
-            GROUP BY {group_expr}
-            ORDER BY period
-        """
+        if not rows:
+            return pd.DataFrame(columns=["period", "total_sales"])
 
-        cursor.execute(
-            query,
-            (start_dt, end_dt),
-        )
-
-        rows = cursor.fetchall()
-        df = pd.DataFrame(rows)
-
-        if period_key == "ปีนี้" and not df.empty:
-            # เช่น 202609 -> September 2026
-            df["period"] = pd.to_numeric(
-                df["period"],
-                errors="coerce"
-            )
-
-            df["period"] = pd.to_datetime(
-                df["period"].astype("Int64").astype(str),
-                format="%Y%m",
-                errors="coerce"
-            )
-
-            df = df.dropna(subset=["period"])
-
-        return df
+        return pd.DataFrame(rows)
 
     finally:
         try:
