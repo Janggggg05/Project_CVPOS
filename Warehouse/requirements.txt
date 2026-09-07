@@ -6,3 +6,4 @@ streamlit-cookies-manager
 bcrypt
 python-dotenv
 mysql-connector-python
+fonts-thai-tlwg
