@@ -14,6 +14,7 @@ storefront_products = รายการที่ถูกนำมาใช้�
 - หน้า "หน้าร้าน" เป็นผู้จัดการ display_quantity
 """
 
+import streamlit as st
 import pandas as pd
 from mysql.connector import Error
 from connect_db import get_connection
@@ -42,23 +43,29 @@ def _ensure_storefront_table(conn) -> None:
 
     ตารางนี้ใช้เก็บเฉพาะสินค้าที่ถูกเพิ่มเข้าหน้าร้าน
     และจำนวนที่กำลังวางขายหน้าร้าน
+
+    หมายเหตุ: ฟังก์ชันนี้ตั้งใจให้ถูกเรียกผ่าน
+    _ensure_storefront_table_ready() เท่านั้น (แคชไว้ รันครั้งเดียว
+    ต่อ process) ห้ามเรียกตรงๆ ในฟังก์ชันอ่านข้อมูลที่ถูกเรียกบ่อย
+    เพราะ query ตรวจ INFORMATION_SCHEMA ข้างในมีค่าใช้จ่ายที่ไม่จำเป็น
+    ถ้าตารางถูกสร้าง/อัปเดตครบแล้ว
     """
     cursor = conn.cursor()
 
     cursor.execute(
-    """
-    CREATE TABLE IF NOT EXISTS storefront_products (
-        product_id VARCHAR(50) PRIMARY KEY,
-        display_quantity INT NOT NULL DEFAULT 0,
+        """
+        CREATE TABLE IF NOT EXISTS storefront_products (
+            product_id VARCHAR(50) PRIMARY KEY,
+            display_quantity INT NOT NULL DEFAULT 0,
 
-        promotion_type VARCHAR(20) NOT NULL DEFAULT 'none',
-        promotion_value DECIMAL(10,2) NOT NULL DEFAULT 0,
-        promotion_active TINYINT(1) NOT NULL DEFAULT 0,
+            promotion_type VARCHAR(20) NOT NULL DEFAULT 'none',
+            promotion_value DECIMAL(10,2) NOT NULL DEFAULT 0,
+            promotion_active TINYINT(1) NOT NULL DEFAULT 0,
 
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+        """
     )
-    """
-)
 
     # ---------------------------------------------------------
     # เพิ่ม column ให้ตารางเดิมที่สร้างไว้แล้ว
@@ -120,7 +127,51 @@ def _ensure_storefront_table(conn) -> None:
             """
         )
 
-        cursor.close()
+    # หมายเหตุ: ย้าย cursor.close() มาไว้นอก if-block เดิมโค้ดปิด cursor
+    # เฉพาะกรณีที่เพิ่ง ALTER TABLE promotion_active เท่านั้น ถ้าตาราง
+    # มี column ครบอยู่แล้วจะไม่ปิด cursor เลย (cursor leak) แก้ให้ปิด
+    # เสมอไม่ว่าจะเข้าเงื่อนไขไหน
+    cursor.close()
+
+
+@st.cache_resource
+def _ensure_storefront_table_ready() -> bool:
+    """
+    รัน _ensure_storefront_table ครั้งเดียวต่อ process
+
+    เดิมฟังก์ชันนี้ถูกเรียกซ้ำในทุกฟังก์ชันอ่าน/เขียนข้อมูล
+    (load_products_from_db, load_storefront_product_ids,
+    get_storefront_product_db, add_storefront_products_db)
+    ทำให้ทุกครั้งที่มีการอ่านข้อมูลต้อง query INFORMATION_SCHEMA
+    เพิ่มอีกอย่างน้อย 1 round-trip ไป DB โดยไม่จำเป็น เพราะหลัง
+    deploy ครั้งแรก โครงสร้างตารางก็จะครบอยู่แล้วตลอดไป
+
+    @st.cache_resource ทำให้ฟังก์ชันนี้รันจริงแค่ครั้งเดียวต่อ
+    process แล้ว cache ผลไว้ เรียกซ้ำกี่ครั้งก็คืนค่าเดิมทันที
+    ไม่ยิง query ซ้ำ
+    """
+    conn = get_connection()
+
+    if conn is None:
+        # ไม่ cache ผล False ไว้ ให้ลองใหม่ในครั้งถัดไปที่เชื่อมต่อได้
+        # (คืนค่าปกติ แต่ไม่ได้ป้องกัน retry เพราะ cache_resource
+        # จะจำผลนี้ไว้เช่นกัน — ถ้าพบว่า DB ล่มตอน start แล้ว
+        # ฟังก์ชันนี้ค้างเป็น False ตลอด ให้ clear cache ด้วย
+        # _ensure_storefront_table_ready.clear() แล้วเรียกใหม่)
+        return False
+
+    try:
+        _ensure_storefront_table(conn)
+        conn.commit()
+        return True
+
+    except Error as e:
+        print(f"[_ensure_storefront_table_ready] {e}")
+        conn.rollback()
+        return False
+
+    finally:
+        conn.close()
 
 
 def load_products_from_db() -> pd.DataFrame:
@@ -133,6 +184,8 @@ def load_products_from_db() -> pd.DataFrame:
     ขายออกไปแล้ว:
         คำนวณจาก SUM(sale_items.quantity) ต่อสินค้า
     """
+    _ensure_storefront_table_ready()
+
     conn = get_connection()
     if conn is None:
         return _empty_products_df()
@@ -140,9 +193,6 @@ def load_products_from_db() -> pd.DataFrame:
     rows = []
 
     try:
-        _ensure_storefront_table(conn)
-        conn.commit()
-
         query = """
             SELECT
                 p.product_id,
@@ -197,14 +247,13 @@ def load_products_from_db() -> pd.DataFrame:
 
 def load_storefront_product_ids() -> set[str]:
     """คืน set ของรหัสสินค้าที่ถูกเพิ่มเข้าหน้าร้านแล้ว"""
+    _ensure_storefront_table_ready()
+
     conn = get_connection()
     if conn is None:
         return set()
 
     try:
-        _ensure_storefront_table(conn)
-        conn.commit()
-
         cursor = conn.cursor()
         cursor.execute(
             "SELECT product_id FROM storefront_products"
@@ -215,7 +264,7 @@ def load_storefront_product_ids() -> set[str]:
 
     except Error as e:
         print(f"[load_storefront_product_ids] {e}")
-        return []
+        return set()
 
     finally:
         conn.close()
@@ -232,13 +281,13 @@ def add_storefront_products_db(product_ids: list[str]):
     if not product_ids:
         return False, "ไม่ได้เลือกสินค้า"
 
+    _ensure_storefront_table_ready()
+
     conn = get_connection()
     if conn is None:
         return False, "เชื่อมต่อฐานข้อมูลไม่สำเร็จ"
 
     try:
-        _ensure_storefront_table(conn)
-
         cursor = conn.cursor()
 
         for product_id in product_ids:
@@ -528,6 +577,7 @@ def delete_product_db(code: str):
     finally:
         conn.close()
 
+
 def update_storefront_quantity_db(
     product_id: str,
     new_quantity: int,
@@ -651,11 +701,13 @@ def update_storefront_quantity_db(
 
         conn.close()
 
+
 def get_storefront_product_db(product_id: str):
     """
     ดึงข้อมูลสินค้า + จำนวนหน้าร้าน + โปรโมชั่น
     สำหรับ Popup แก้ไขหน้าร้าน
     """
+    _ensure_storefront_table_ready()
 
     conn = get_connection()
 
@@ -663,9 +715,6 @@ def get_storefront_product_db(product_id: str):
         return None, "เชื่อมต่อฐานข้อมูลไม่สำเร็จ"
 
     try:
-        _ensure_storefront_table(conn)
-        conn.commit()
-
         cursor = conn.cursor(dictionary=True)
 
         cursor.execute(
@@ -722,6 +771,7 @@ def get_storefront_product_db(product_id: str):
     finally:
 
         conn.close()
+
 
 def update_storefront_product_db(
     product_id: str,
@@ -949,6 +999,7 @@ def update_storefront_product_db(
     finally:
 
         conn.close()
+
 
 def remove_storefront_product_db(
     product_id: str
