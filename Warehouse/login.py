@@ -49,7 +49,13 @@ def verify_login(username, password):
 
     return None
 
-
+    h = st.secrets["admin1"]["password_hash"]
+    st.write("DEBUG type:", type(h))
+    st.write("DEBUG length:", len(h))
+    st.write("DEBUG prefix:", h[:7])       # ควรเป็น $2b$12$ หรือ $2a$/$2y$ ตามด้วยรอบ
+    st.write("DEBUG has b-prefix bug:", h.startswith("b'") or h.startswith('b"'))
+    st.write("DEBUG has whitespace:", h != h.strip())
+    
 def logout():
     st.session_state["authenticated"] = False
     st.session_state.pop("user_id", None)
