@@ -60,67 +60,67 @@ def _ensure_storefront_table(conn) -> None:
     """
 )
 
-# ---------------------------------------------------------
-# เพิ่ม column ให้ตารางเดิมที่สร้างไว้แล้ว
-# ป้องกันกรณี storefront_products มีอยู่ก่อนหน้านี้
-# ---------------------------------------------------------
+    # ---------------------------------------------------------
+    # เพิ่ม column ให้ตารางเดิมที่สร้างไว้แล้ว
+    # ป้องกันกรณี storefront_products มีอยู่ก่อนหน้านี้
+    # ---------------------------------------------------------
 
-cursor.execute(
-    """
-    SELECT COLUMN_NAME
-    FROM INFORMATION_SCHEMA.COLUMNS
-    WHERE TABLE_SCHEMA = DATABASE()
-      AND TABLE_NAME = 'storefront_products'
-    """
-)
-
-existing_columns = {
-    row[0]
-    for row in cursor.fetchall()
-}
-
-if "promotion_type" not in existing_columns:
     cursor.execute(
         """
-        ALTER TABLE storefront_products
-        ADD COLUMN promotion_type VARCHAR(20)
-        NOT NULL DEFAULT 'none'
+        SELECT COLUMN_NAME
+        FROM INFORMATION_SCHEMA.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE()
+          AND TABLE_NAME = 'storefront_products'
         """
     )
 
-if "promotion_value" not in existing_columns:
-    cursor.execute(
-        """
-        ALTER TABLE storefront_products
-        ADD COLUMN promotion_value DECIMAL(10,2)
-        NOT NULL DEFAULT 0
-        """
-    )
+    existing_columns = {
+        row[0]
+        for row in cursor.fetchall()
+    }
 
-if "promotion_active" not in existing_columns:
-    cursor.execute(
-        """
-        ALTER TABLE storefront_products
-        ADD COLUMN promotion_active TINYINT(1)
-        NOT NULL DEFAULT 0
-        """
-    )
+    if "promotion_type" not in existing_columns:
+        cursor.execute(
+            """
+            ALTER TABLE storefront_products
+            ADD COLUMN promotion_type VARCHAR(20)
+            NOT NULL DEFAULT 'none'
+            """
+        )
 
-# ย้ายข้อมูลเดิมที่เคยมี display_quantity > 0
-# จาก products เข้า storefront_products ครั้งแรก
-cursor.execute(
-    """
-    INSERT INTO storefront_products (product_id, display_quantity)
-    SELECT p.product_id, p.display_quantity
-    FROM products p
-    LEFT JOIN storefront_products sp
-        ON sp.product_id = p.product_id
-    WHERE sp.product_id IS NULL
-      AND COALESCE(p.display_quantity, 0) > 0
-    """
-)
+    if "promotion_value" not in existing_columns:
+        cursor.execute(
+            """
+            ALTER TABLE storefront_products
+            ADD COLUMN promotion_value DECIMAL(10,2)
+            NOT NULL DEFAULT 0
+            """
+        )
 
-cursor.close()
+    if "promotion_active" not in existing_columns:
+        cursor.execute(
+            """
+            ALTER TABLE storefront_products
+            ADD COLUMN promotion_active TINYINT(1)
+            NOT NULL DEFAULT 0
+            """
+        )
+
+        # ย้ายข้อมูลเดิมที่เคยมี display_quantity > 0
+        # จาก products เข้า storefront_products ครั้งแรก
+        cursor.execute(
+            """
+            INSERT INTO storefront_products (product_id, display_quantity)
+            SELECT p.product_id, p.display_quantity
+            FROM products p
+            LEFT JOIN storefront_products sp
+                ON sp.product_id = p.product_id
+            WHERE sp.product_id IS NULL
+              AND COALESCE(p.display_quantity, 0) > 0
+            """
+        )
+
+        cursor.close()
 
 
 def load_products_from_db() -> pd.DataFrame:
