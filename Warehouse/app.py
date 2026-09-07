@@ -4,8 +4,11 @@ from login import login, logout
 from products import load_products_from_db
 
 
+# =========================================================
+# ตั้งค่าหน้าเว็บ
+# =========================================================
 st.set_page_config(
-    page_title="ระบบจัดการสินค้า",
+    page_title="V-POS",
     page_icon="📦",
     layout="wide",
 )
@@ -40,11 +43,12 @@ if "products" not in st.session_state:
 # Sidebar
 # =========================================================
 with st.sidebar:
-    st.write(
-        f"ผู้ใช้งาน: Admin {st.session_state['user_id']}"
-    )
+    st.markdown("### V-POS")
+    st.write(f"ผู้ใช้งาน: Admin {st.session_state['user_id']}")
 
-    if st.button("ออกจากระบบ", width="stretch"):
+    st.divider()
+
+    if st.button("ออกจากเว็บ", width="stretch"):
         logout()
 
 
@@ -53,21 +57,9 @@ with st.sidebar:
 # =========================================================
 pages = {
     "เมนู": [
-        st.Page(
-            "home.py",
-            title="สินค้าในคลัง",
-            icon="📋"
-        ),
-        st.Page(
-            "store.py",
-            title="หน้าร้าน",
-            icon="🏪"
-        ),
-        st.Page(
-            "sales.py",
-            title="ยอดขาย",
-            icon="📊"
-        ),
+        st.Page("home.py", title="สินค้าในคลัง", icon="📋"),
+        st.Page("store.py", title="หน้าร้าน", icon="🏪"),
+        st.Page("sales.py", title="ยอดขาย", icon="📊"),
     ]
 }
 
