@@ -328,100 +328,6 @@ def edit_storefront_item_dialog(product_id):
 # =========================================================
 # Popup: ลบออกจากหน้าร้าน
 # =========================================================
-
-@st.dialog("🗑️ นำสินค้าออกจากหน้าร้าน")
-def remove_storefront_item_dialog(product_id):
-
-    data, error = get_storefront_product_db(
-        product_id
-    )
-
-    if error:
-        st.error(error)
-        return
-
-    if data is None:
-        st.error("ไม่พบข้อมูลสินค้า")
-        return
-
-    product_name = data["product_name"]
-
-    display_quantity = int(
-        data["display_quantity"] or 0
-    )
-
-    stock_quantity = int(
-        data["stock_quantity"] or 0
-    )
-
-    st.markdown(
-        f"### {product_name}"
-    )
-
-    st.write(
-        f"รหัสสินค้า: **{product_id}**"
-    )
-
-    st.warning(
-        f"สินค้าบนหน้าร้านจำนวน "
-        f"**{display_quantity:,} ชิ้น** "
-        f"จะถูกนำกลับเข้าคลัง"
-    )
-
-    st.write(
-        f"คลังปัจจุบัน: {stock_quantity:,} ชิ้น"
-    )
-
-    st.write(
-        f"หลังนำออกจากหน้าร้าน: "
-        f"**{stock_quantity + display_quantity:,} ชิ้น**"
-    )
-
-    st.divider()
-
-    c1, c2 = st.columns(2)
-
-    with c1:
-
-        confirm = st.button(
-            "🗑️ นำออกจากหน้าร้าน",
-            use_container_width=True,
-            type="primary",
-        )
-
-    with c2:
-
-        cancel = st.button(
-            "ยกเลิก",
-            use_container_width=True,
-        )
-
-    if confirm:
-
-        success, error = (
-            remove_storefront_product_db(
-                product_id
-            )
-        )
-
-        if success:
-
-            st.toast(
-                "นำสินค้าออกจากหน้าร้านแล้ว",
-                icon="✅",
-            )
-
-            st.rerun()
-
-        else:
-
-            st.error(
-                f"ดำเนินการไม่สำเร็จ: {error}"
-            )
-
-    if cancel:
-
-        st.rerun()
     # -----------------------------------------------------
     # ข้อมูลสินค้า
     # -----------------------------------------------------
@@ -641,7 +547,99 @@ def remove_storefront_item_dialog(product_id):
     if cancel_clicked:
 
         st.rerun()
-        
+@st.dialog("🗑️ นำสินค้าออกจากหน้าร้าน")
+def remove_storefront_item_dialog(product_id):
+
+    data, error = get_storefront_product_db(
+        product_id
+    )
+
+    if error:
+        st.error(error)
+        return
+
+    if data is None:
+        st.error("ไม่พบข้อมูลสินค้า")
+        return
+
+    product_name = data["product_name"]
+
+    display_quantity = int(
+        data["display_quantity"] or 0
+    )
+
+    stock_quantity = int(
+        data["stock_quantity"] or 0
+    )
+
+    st.markdown(
+        f"### {product_name}"
+    )
+
+    st.write(
+        f"รหัสสินค้า: **{product_id}**"
+    )
+
+    st.warning(
+        f"สินค้าบนหน้าร้านจำนวน "
+        f"**{display_quantity:,} ชิ้น** "
+        f"จะถูกนำกลับเข้าคลัง"
+    )
+
+    st.write(
+        f"คลังปัจจุบัน: {stock_quantity:,} ชิ้น"
+    )
+
+    st.write(
+        f"หลังนำออกจากหน้าร้าน: "
+        f"**{stock_quantity + display_quantity:,} ชิ้น**"
+    )
+
+    st.divider()
+
+    c1, c2 = st.columns(2)
+
+    with c1:
+
+        confirm = st.button(
+            "🗑️ นำออกจากหน้าร้าน",
+            use_container_width=True,
+            type="primary",
+        )
+
+    with c2:
+
+        cancel = st.button(
+            "ยกเลิก",
+            use_container_width=True,
+        )
+
+    if confirm:
+
+        success, error = (
+            remove_storefront_product_db(
+                product_id
+            )
+        )
+
+        if success:
+
+            st.toast(
+                "นำสินค้าออกจากหน้าร้านแล้ว",
+                icon="✅",
+            )
+
+            st.rerun()
+
+        else:
+
+            st.error(
+                f"ดำเนินการไม่สำเร็จ: {error}"
+            )
+
+    if cancel:
+
+        st.rerun()
 # =========================================================
 # หัวข้อ
 # =========================================================
