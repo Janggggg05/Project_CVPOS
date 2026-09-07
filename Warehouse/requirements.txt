@@ -5,4 +5,4 @@ openpyxl
 streamlit-cookies-manager
 bcrypt
 python-dotenv
-mysql-connector-pythonfonts-thai-tlwg
+mysql-connector-python
