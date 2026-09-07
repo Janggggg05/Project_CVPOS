@@ -14,6 +14,8 @@ FONT_PATH = os.path.join(
     "2.3.2 THSarabanNew.ttf"
 )
 
+st.write("DEBUG FONT_PATH:", FONT_PATH)
+st.write("DEBUG exists:", os.path.exists(FONT_PATH))
 thai_font = None
 
 if os.path.exists(FONT_PATH):
