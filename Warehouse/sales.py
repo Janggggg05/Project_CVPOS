@@ -11,7 +11,7 @@ import os
 FONT_PATH = os.path.join(
     os.path.dirname(__file__),
     "font",
-    "2.3.2 THSarabanNew.ttf"
+    "2.3.2 THSarabunNew.ttf"
 )
 
 st.write("DEBUG FONT_PATH:", FONT_PATH)
