@@ -2,9 +2,9 @@ import bcrypt
 import streamlit as st
 
 
-def login(cookies):
+def login():
     st.markdown(
-        "<h1 style='text-align: center;'>Welcome to CATBOX!</h1>",
+        "<h1 style='text-align: center;'>Welcome to V-POS!</h1>",
         unsafe_allow_html=True
     )
 
@@ -12,22 +12,23 @@ def login(cookies):
 
     with col2:
         username = st.text_input("Username")
-        password = st.text_input("Password", type="password")
-        login_bt = st.button("Login", width="stretch")
-        remem_user = st.checkbox("Remember me")
+        password = st.text_input(
+            "Password",
+            type="password"
+        )
+
+        login_bt = st.button(
+            "Login",
+            width="stretch"
+        )
 
     if login_bt:
         user_id = verify_login(username, password)
 
         if user_id:
-            if remem_user:
-                cookies["user_id"] = str(user_id)
-                cookies.save()
-
             st.session_state["authenticated"] = True
             st.session_state["user_id"] = user_id
             st.rerun()
-
         else:
             st.error("Login failed")
 
@@ -56,11 +57,7 @@ def verify_login(username, password):
     return None
 
 
-def logout(cookies):
-    cookies.pop("user_id", None)
-    cookies.save()
-
+def logout():
     st.session_state["authenticated"] = False
     st.session_state.pop("user_id", None)
-
     st.rerun()
