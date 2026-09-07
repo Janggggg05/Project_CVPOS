@@ -12,15 +12,8 @@ def login():
 
     with col2:
         username = st.text_input("Username")
-        password = st.text_input(
-            "Password",
-            type="password"
-        )
-
-        login_bt = st.button(
-            "Login",
-            width="stretch"
-        )
+        password = st.text_input("Password", type="password")
+        login_bt = st.button("Login", width="stretch")
 
     if login_bt:
         user_id = verify_login(username, password)
@@ -60,4 +53,5 @@ def verify_login(username, password):
 def logout():
     st.session_state["authenticated"] = False
     st.session_state.pop("user_id", None)
+    st.session_state.pop("products", None)
     st.rerun()
