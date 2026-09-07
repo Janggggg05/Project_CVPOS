@@ -100,6 +100,19 @@ st.markdown(
 # =========================================================
 # SQL
 # =========================================================
+# หมายเหตุสำคัญ: ฟังก์ชัน _fetch_* ทั้ง 3 ตัวถูกครอบด้วย
+# @st.cache_data(ttl=60) เพื่อไม่ให้ query DB ใหม่ทุกครั้งที่
+# fragment rerun (เช่น ตอนผู้ใช้พิมพ์ในช่องค้นหาสินค้า ซึ่งแค่
+# filter ข้อมูลที่ดึงมาแล้วในหน่วยความจำ ไม่ได้ต้องการข้อมูลใหม่
+# จาก DB เลย) — cache key คือ (start_dt, end_dt[, period_key])
+# ถ้าเรียกซ้ำด้วยช่วงเวลาเดิมจะได้ผลจาก cache ทันที ไม่ยิง SQL ซ้ำ
+#
+# ttl=60 วินาที กันข้อมูลค้างนานเกินไปหลังมีออเดอร์ใหม่เข้ามา
+# ถ้าต้องการข้อมูลสดทันทีเสมอ ปรับ ttl ให้สั้นลงได้ แต่จะแลกกับ
+# จำนวน query ที่ยิงไป DB มากขึ้นตามไปด้วย
+# =========================================================
+
+@st.cache_data(ttl=60, show_spinner=False)
 def _fetch_sales_summary(start_dt: datetime, end_dt: datetime):
     """ดึงยอดขายรวมและจำนวนบิลในช่วงเวลาที่เลือก"""
     conn = get_connection()
@@ -137,6 +150,7 @@ def _fetch_sales_summary(start_dt: datetime, end_dt: datetime):
         conn.close()
 
 
+@st.cache_data(ttl=60, show_spinner=False)
 def _fetch_product_sales(start_dt: datetime, end_dt: datetime):
     """
     ดึงยอดขายแยกตามสินค้าทุกตัว
@@ -178,6 +192,21 @@ def _fetch_product_sales(start_dt: datetime, end_dt: datetime):
 
         rows = cursor.fetchall()
 
+        # หมายเหตุ: ถ้าตาราง products ว่างเปล่าจริงๆ (edge case)
+        # rows จะเป็น [] แล้ว pd.DataFrame([]) จะไม่มี column เลย
+        # ทำให้โค้ดด้านล่างที่ rename/select column พังทันที
+        # กำหนด column ล่วงหน้าไว้กันเคสนี้
+        if not rows:
+            return pd.DataFrame(
+                columns=[
+                    "product_id",
+                    "product_name",
+                    "price",
+                    "total_quantity",
+                    "total_sales",
+                ]
+            )
+
         return pd.DataFrame(rows)
 
     finally:
@@ -188,6 +217,7 @@ def _fetch_product_sales(start_dt: datetime, end_dt: datetime):
         conn.close()
 
 
+@st.cache_data(ttl=60, show_spinner=False)
 def _fetch_sales_trend(
     start_dt: datetime,
     end_dt: datetime,
@@ -233,6 +263,10 @@ def _fetch_sales_trend(
         )
 
         rows = cursor.fetchall()
+
+        if not rows:
+            return pd.DataFrame(columns=["period", "total_sales"])
+
         return pd.DataFrame(rows)
 
     finally:
@@ -314,6 +348,32 @@ def _get_period():
 
 
 # =========================================================
+# ตัวสร้างไฟล์ดาวน์โหลด (แคชไว้ ไม่ต้องสร้างใหม่ทุก rerun)
+# =========================================================
+
+@st.cache_data(show_spinner=False)
+def _export_to_csv_bytes(export_df: pd.DataFrame) -> bytes:
+    return export_df.to_csv(index=False).encode("utf-8-sig")
+
+
+@st.cache_data(show_spinner=False)
+def _export_to_excel_bytes(export_df: pd.DataFrame) -> bytes:
+    excel_buffer = BytesIO()
+
+    with pd.ExcelWriter(
+        excel_buffer,
+        engine="openpyxl",
+    ) as writer:
+        export_df.to_excel(
+            writer,
+            index=False,
+            sheet_name="รายงานยอดขาย",
+        )
+
+    return excel_buffer.getvalue()
+
+
+# =========================================================
 # หน้ารายงานยอดขาย
 # =========================================================
 @st.fragment
@@ -332,7 +392,7 @@ def render_sales_page():
     period_key, start_date, end_date, start_dt, end_dt = period
 
     # -----------------------------------------------------
-    # ดึงข้อมูล
+    # ดึงข้อมูล (แคชไว้ตามช่วงเวลา — ดู @st.cache_data ด้านบน)
     # -----------------------------------------------------
     summary = _fetch_sales_summary(start_dt, end_dt)
     product_df = _fetch_product_sales(start_dt, end_dt)
@@ -559,42 +619,34 @@ def render_sales_page():
 
     export_df = display_df.copy()
 
-    csv_data = export_df.to_csv(
-        index=False
-    ).encode("utf-8-sig")
-
-    excel_buffer = BytesIO()
-
-    with pd.ExcelWriter(
-        excel_buffer,
-        engine="openpyxl",
-    ) as writer:
-        export_df.to_excel(
-            writer,
-            index=False,
-            sheet_name="รายงานยอดขาย",
-        )
+    # หมายเหตุ: แคชด้วย st.cache_data — ถ้า export_df เหมือนเดิม
+    # (เช่นผู้ใช้พิมพ์ค้นหาแล้วลบออกกลับมาค่าเดิม) จะไม่ต้อง
+    # เขียน CSV/Excel ใหม่
+    csv_data = _export_to_csv_bytes(export_df)
+    excel_data = _export_to_excel_bytes(export_df)
 
     download_col1, download_col2 = st.columns(2)
 
     with download_col1:
+        # หมายเหตุ: เอา on_click="ignore" ออก — on_click ต้องเป็น
+        # callable เท่านั้น ส่ง string เข้าไปจะพัง (TypeError) ทันที
+        # ที่ผู้ใช้กดปุ่มจริงๆ ไม่ต้องใส่พารามิเตอร์นี้เลยถ้าไม่มี
+        # callback ที่ต้องการรันตอนกด
         st.download_button(
             label="📥 ดาวน์โหลด CSV",
             data=csv_data,
             file_name="sales_report.csv",
             mime="text/csv",
             use_container_width=True,
-            on_click="ignore",
         )
 
     with download_col2:
         st.download_button(
             label="📊 ดาวน์โหลด Excel",
-            data=excel_buffer.getvalue(),
+            data=excel_data,
             file_name="sales_report.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             use_container_width=True,
-            on_click="ignore",
         )
 
 
