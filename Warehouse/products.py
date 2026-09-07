@@ -46,65 +46,59 @@ def _ensure_storefront_table(conn) -> None:
     cursor = conn.cursor()
 
     cursor.execute(
-    """
-    CREATE TABLE IF NOT EXISTS storefront_products (
-        product_id VARCHAR(50) PRIMARY KEY,
-        display_quantity INT NOT NULL DEFAULT 0,
-
-        promotion_type VARCHAR(20) NOT NULL DEFAULT 'none',
-        promotion_value DECIMAL(10,2) NOT NULL DEFAULT 0,
-        promotion_active TINYINT(1) NOT NULL DEFAULT 0,
-
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        """
+        CREATE TABLE IF NOT EXISTS storefront_products (
+            product_id VARCHAR(50) PRIMARY KEY,
+            display_quantity INT NOT NULL DEFAULT 0,
+            promotion_type VARCHAR(20) NOT NULL DEFAULT 'none',
+            promotion_value DECIMAL(10,2) NOT NULL DEFAULT 0,
+            promotion_active TINYINT(1) NOT NULL DEFAULT 0,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+        """
     )
-    """
-)
 
-# ---------------------------------------------------------
-# เพิ่ม column ให้ตารางเดิมที่สร้างไว้แล้ว
-# ป้องกันกรณี storefront_products มีอยู่ก่อนหน้านี้
-# ---------------------------------------------------------
-
-cursor.execute(
-    """
-    SELECT COLUMN_NAME
-    FROM INFORMATION_SCHEMA.COLUMNS
-    WHERE TABLE_SCHEMA = DATABASE()
-      AND TABLE_NAME = 'storefront_products'
-    """
-)
-
-existing_columns = {
-    row[0]
-    for row in cursor.fetchall()
-}
-
-if "promotion_type" not in existing_columns:
+    # เพิ่ม column ให้ตารางเดิมที่สร้างไว้แล้ว
     cursor.execute(
         """
-        ALTER TABLE storefront_products
-        ADD COLUMN promotion_type VARCHAR(20)
-        NOT NULL DEFAULT 'none'
+        SELECT COLUMN_NAME
+        FROM INFORMATION_SCHEMA.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE()
+          AND TABLE_NAME = 'storefront_products'
         """
     )
 
-if "promotion_value" not in existing_columns:
-    cursor.execute(
-        """
-        ALTER TABLE storefront_products
-        ADD COLUMN promotion_value DECIMAL(10,2)
-        NOT NULL DEFAULT 0
-        """
-    )
+    existing_columns = {
+        row[0]
+        for row in cursor.fetchall()
+    }
 
-if "promotion_active" not in existing_columns:
-    cursor.execute(
-        """
-        ALTER TABLE storefront_products
-        ADD COLUMN promotion_active TINYINT(1)
-        NOT NULL DEFAULT 0
-        """
-    )
+    if "promotion_type" not in existing_columns:
+        cursor.execute(
+            """
+            ALTER TABLE storefront_products
+            ADD COLUMN promotion_type VARCHAR(20)
+            NOT NULL DEFAULT 'none'
+            """
+        )
+
+    if "promotion_value" not in existing_columns:
+        cursor.execute(
+            """
+            ALTER TABLE storefront_products
+            ADD COLUMN promotion_value DECIMAL(10,2)
+            NOT NULL DEFAULT 0
+            """
+        )
+
+    if "promotion_active" not in existing_columns:
+        cursor.execute(
+            """
+            ALTER TABLE storefront_products
+            ADD COLUMN promotion_active TINYINT(1)
+            NOT NULL DEFAULT 0
+            """
+        )
 
     # ย้ายข้อมูลเดิมที่เคยมี display_quantity > 0
     # จาก products เข้า storefront_products ครั้งแรก
@@ -121,8 +115,6 @@ if "promotion_active" not in existing_columns:
     )
 
     cursor.close()
-
-
 def load_products_from_db() -> pd.DataFrame:
     """
     ดึงสินค้าทั้งหมดจาก warehouse.products
