@@ -92,20 +92,23 @@ st.markdown(
 # =========================================================
 # ข้อมูลสินค้า
 # =========================================================
-
-df = load_products_from_db()
-st.session_state.products = df.copy()
-
+# ใช้ข้อมูลจาก session_state ที่ app.py โหลดไว้แล้ว
+# เพื่อไม่ให้ทุก interaction ต้องยิง MySQL ใหม่
 # =========================================================
-# state ของหน้าร้าน
-# =========================================================
-# สำคัญ:
-# รายการหน้าร้านอ่านจาก MySQL ไม่ได้เก็บเป็นแค่ session_state
-# เพื่อให้รีเฟรชหน้าแล้วข้อมูลยังอยู่
 
-st.session_state.storefront_codes = (
-    load_storefront_product_ids()
-)
+if "products" not in st.session_state:
+    st.session_state.products = load_products_from_db()
+
+if "storefront_codes" not in st.session_state:
+    st.session_state.storefront_codes = load_storefront_product_ids()
+
+df = st.session_state.products
+
+
+def refresh_store_data():
+    """โหลดข้อมูลใหม่จาก DB เฉพาะหลังมีการเปลี่ยนข้อมูลจริง"""
+    st.session_state.products = load_products_from_db()
+    st.session_state.storefront_codes = load_storefront_product_ids()
 
 # =========================================================
 # ป็อปอัป: เพิ่มรายการจากคลัง
@@ -262,9 +265,7 @@ def add_storefront_items_dialog():
 
                 if success:
 
-                    st.session_state.storefront_codes = (
-                        load_storefront_product_ids()
-                    )
+                    refresh_store_data()
 
                     st.toast(
                         f"เพิ่มสินค้า {len(selected_codes)} "
@@ -531,6 +532,8 @@ def edit_storefront_item_dialog(product_id):
 
         if success:
 
+            refresh_store_data()
+
             st.toast(
                 "บันทึกการแก้ไขแล้ว",
                 icon="✅",
@@ -624,6 +627,8 @@ def remove_storefront_item_dialog(product_id):
 
         if success:
 
+            refresh_store_data()
+
             st.toast(
                 "นำสินค้าออกจากหน้าร้านแล้ว",
                 icon="✅",
@@ -643,274 +648,280 @@ def remove_storefront_item_dialog(product_id):
 # =========================================================
 # หัวข้อ
 # =========================================================
+@st.fragment
+def render_storefront_page():
 
-st.markdown(
-    '<div class="main-title">🏪 ระบบหน้าร้าน</div>',
-    unsafe_allow_html=True,
-)
 
-# =========================================================
-# สินค้าที่อยู่ในหน้าร้าน
-# =========================================================
-
-storefront_df = df[
-    df["รหัสสินค้า"].isin(
-        st.session_state.storefront_codes
-    )
-].copy()
-
-# =========================================================
-# การ์ดสรุป
-# =========================================================
-
-total_products = len(storefront_df)
-
-total_display = int(
-    storefront_df["จำนวนวางขายหน้าร้าน"].sum()
-) if not storefront_df.empty else 0
-
-total_sales = (
-    storefront_df["ราคาขาย"]
-    * storefront_df["ขายออกไปแล้ว"]
-).sum() if not storefront_df.empty else 0
-
-col1, col2, col3 = st.columns(3)
-
-with col1:
     st.markdown(
-        f"""
-        <div class="metric-card">
-            <h3>สินค้าในหน้าร้าน</h3>
-            <p>{total_products:,}</p>
-        </div>
-        """,
+        '<div class="main-title">🏪 ระบบหน้าร้าน</div>',
         unsafe_allow_html=True,
     )
 
-with col2:
-    st.markdown(
-        f"""
-        <div class="metric-card">
-            <h3>จำนวนสินค้าพร้อมขาย</h3>
-            <p>{total_display:,}</p>
-        </div>
-        """,
-        unsafe_allow_html=True,
+    # =========================================================
+    # สินค้าที่อยู่ในหน้าร้าน
+    # =========================================================
+
+    storefront_df = df[
+        df["รหัสสินค้า"].isin(
+            st.session_state.storefront_codes
+        )
+    ].copy()
+
+    # =========================================================
+    # การ์ดสรุป
+    # =========================================================
+
+    total_products = len(storefront_df)
+
+    total_display = int(
+        storefront_df["จำนวนวางขายหน้าร้าน"].sum()
+    ) if not storefront_df.empty else 0
+
+    total_sales = (
+        storefront_df["ราคาขาย"]
+        * storefront_df["ขายออกไปแล้ว"]
+    ).sum() if not storefront_df.empty else 0
+
+    col1, col2, col3 = st.columns(3)
+
+    with col1:
+        st.markdown(
+            f"""
+            <div class="metric-card">
+                <h3>สินค้าในหน้าร้าน</h3>
+                <p>{total_products:,}</p>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+    with col2:
+        st.markdown(
+            f"""
+            <div class="metric-card">
+                <h3>จำนวนสินค้าพร้อมขาย</h3>
+                <p>{total_display:,}</p>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+    with col3:
+        st.markdown(
+            f"""
+            <div class="metric-card">
+                <h3>ยอดขายรวม</h3>
+                <p>฿{total_sales:,.2f}</p>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+    st.write("")
+
+    # =========================================================
+    # ค้นหา
+    # =========================================================
+
+    search_term = st.text_input(
+        "🔍 ค้นหาสินค้า",
+        placeholder="ค้นหาด้วยรหัสสินค้า หรือชื่อสินค้า...",
     )
 
-with col3:
-    st.markdown(
-        f"""
-        <div class="metric-card">
-            <h3>ยอดขายรวม</h3>
-            <p>฿{total_sales:,.2f}</p>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
+    if search_term:
 
-st.write("")
-
-# =========================================================
-# ค้นหา
-# =========================================================
-
-search_term = st.text_input(
-    "🔍 ค้นหาสินค้า",
-    placeholder="ค้นหาด้วยรหัสสินค้า หรือชื่อสินค้า...",
-)
-
-if search_term:
-
-    mask = (
-        storefront_df["รหัสสินค้า"].str.contains(
-            search_term,
-            case=False,
-            na=False,
-        )
-        |
-        storefront_df["ชื่อสินค้า"].str.contains(
-            search_term,
-            case=False,
-            na=False,
-        )
-    )
-
-    filtered_df = storefront_df[mask]
-
-else:
-
-    filtered_df = storefront_df
-
-st.write("")
-
-# =========================================================
-# ตารางสินค้า
-# =========================================================
-
-col_widths = [
-    1,      # รหัส
-    1,      # รูป
-    2.5,    # สินค้า
-    1,      # ราคา
-    1.2,    # หน้าร้าน
-    1.2,    # ขายแล้ว
-    1.2,    # ยอดขาย
-    1.4,    # จัดการ
-]
-
-headers = [
-    "รหัส",
-    "รูป",
-    "สินค้า",
-    "ราคาขาย",
-    "หน้าร้าน",
-    "ขายแล้ว",
-    "ยอดขาย",
-    "จัดการ",
-]
-
-header_cols = st.columns(col_widths)
-
-for c, h in zip(header_cols, headers):
-    c.markdown(
-        f'<div class="row-header">{h}</div>',
-        unsafe_allow_html=True,
-    )
-
-# =========================================================
-# แสดงข้อมูล
-# =========================================================
-
-if not filtered_df.empty:
-
-    for _, row in filtered_df.iterrows():
-
-        product_id = str(
-            row["รหัสสินค้า"]
+        mask = (
+            storefront_df["รหัสสินค้า"].str.contains(
+                search_term,
+                case=False,
+                na=False,
+            )
+            |
+            storefront_df["ชื่อสินค้า"].str.contains(
+                search_term,
+                case=False,
+                na=False,
+            )
         )
 
-        cols = st.columns(
-            col_widths
+        filtered_df = storefront_df[mask]
+
+    else:
+
+        filtered_df = storefront_df
+
+    st.write("")
+
+    # =========================================================
+    # ตารางสินค้า
+    # =========================================================
+
+    col_widths = [
+        1,      # รหัส
+        1,      # รูป
+        2.5,    # สินค้า
+        1,      # ราคา
+        1.2,    # หน้าร้าน
+        1.2,    # ขายแล้ว
+        1.2,    # ยอดขาย
+        1.4,    # จัดการ
+    ]
+
+    headers = [
+        "รหัส",
+        "รูป",
+        "สินค้า",
+        "ราคาขาย",
+        "หน้าร้าน",
+        "ขายแล้ว",
+        "ยอดขาย",
+        "จัดการ",
+    ]
+
+    header_cols = st.columns(col_widths)
+
+    for c, h in zip(header_cols, headers):
+        c.markdown(
+            f'<div class="row-header">{h}</div>',
+            unsafe_allow_html=True,
         )
 
-        # -------------------------------------------------
-        # รหัส
-        # -------------------------------------------------
+    # =========================================================
+    # แสดงข้อมูล
+    # =========================================================
 
-        cols[0].write(
-            product_id
-        )
+    if not filtered_df.empty:
 
-        # -------------------------------------------------
-        # รูปภาพ
-        # -------------------------------------------------
+        for _, row in filtered_df.iterrows():
 
-        with cols[1]:
+            product_id = str(
+                row["รหัสสินค้า"]
+            )
 
-            if row["รูปภาพ"] is not None:
+            cols = st.columns(
+                col_widths
+            )
 
-                st.image(
-                    row["รูปภาพ"],
-                    width=60,
+            # -------------------------------------------------
+            # รหัส
+            # -------------------------------------------------
+
+            cols[0].write(
+                product_id
+            )
+
+            # -------------------------------------------------
+            # รูปภาพ
+            # -------------------------------------------------
+
+            with cols[1]:
+
+                if row["รูปภาพ"] is not None:
+
+                    st.image(
+                        row["รูปภาพ"],
+                        width=60,
+                    )
+
+            # -------------------------------------------------
+            # ชื่อสินค้า
+            # -------------------------------------------------
+
+            cols[2].write(
+                row["ชื่อสินค้า"]
+            )
+
+            # -------------------------------------------------
+            # ราคาขาย
+            # -------------------------------------------------
+
+            cols[3].write(
+                f"฿{row['ราคาขาย']:,.2f}"
+            )
+
+            # -------------------------------------------------
+            # จำนวนหน้าร้าน
+            # -------------------------------------------------
+
+            cols[4].write(
+                int(
+                    row["จำนวนวางขายหน้าร้าน"]
                 )
-
-        # -------------------------------------------------
-        # ชื่อสินค้า
-        # -------------------------------------------------
-
-        cols[2].write(
-            row["ชื่อสินค้า"]
-        )
-
-        # -------------------------------------------------
-        # ราคาขาย
-        # -------------------------------------------------
-
-        cols[3].write(
-            f"฿{row['ราคาขาย']:,.2f}"
-        )
-
-        # -------------------------------------------------
-        # จำนวนหน้าร้าน
-        # -------------------------------------------------
-
-        cols[4].write(
-            int(
-                row["จำนวนวางขายหน้าร้าน"]
             )
-        )
 
-        # -------------------------------------------------
-        # ขายแล้ว
-        # -------------------------------------------------
+            # -------------------------------------------------
+            # ขายแล้ว
+            # -------------------------------------------------
 
-        cols[5].write(
-            int(
-                row["ขายออกไปแล้ว"]
+            cols[5].write(
+                int(
+                    row["ขายออกไปแล้ว"]
+                )
             )
-        )
 
-        # -------------------------------------------------
-        # ยอดขาย
-        # -------------------------------------------------
+            # -------------------------------------------------
+            # ยอดขาย
+            # -------------------------------------------------
 
-        sales_amount = (
-            row["ราคาขาย"]
-            * row["ขายออกไปแล้ว"]
-        )
+            sales_amount = (
+                row["ราคาขาย"]
+                * row["ขายออกไปแล้ว"]
+            )
 
-        cols[6].write(
-            f"฿{sales_amount:,.2f}"
-        )
+            cols[6].write(
+                f"฿{sales_amount:,.2f}"
+            )
 
-        # -------------------------------------------------
-        # จัดการ
-        # -------------------------------------------------
+            # -------------------------------------------------
+            # จัดการ
+            # -------------------------------------------------
 
-        with cols[7]:
+            with cols[7]:
 
-            b1, b2 = st.columns(2)
+                b1, b2 = st.columns(2)
 
-            with b1:
+                with b1:
 
-                if st.button(
-                    "✏️",
-                    key=f"edit_{product_id}",
-                    help="แก้ไขสินค้า",
-                ):
+                    if st.button(
+                        "✏️",
+                        key=f"edit_{product_id}",
+                        help="แก้ไขสินค้า",
+                    ):
 
-                    edit_storefront_item_dialog(
-                        product_id
-                    )
+                        edit_storefront_item_dialog(
+                            product_id
+                        )
 
-            with b2:
+                with b2:
 
-                if st.button(
-                    "🗑️",
-                    key=f"remove_{product_id}",
-                    help="นำออกจากหน้าร้าน",
-                ):
+                    if st.button(
+                        "🗑️",
+                        key=f"remove_{product_id}",
+                        help="นำออกจากหน้าร้าน",
+                    ):
 
-                    remove_storefront_item_dialog(
-                        product_id
-                    )
+                        remove_storefront_item_dialog(
+                            product_id
+                        )
 
-# =========================================================
-# ปุ่มเพิ่มรายการ
-# =========================================================
+    # =========================================================
+    # ปุ่มเพิ่มรายการ
+    # =========================================================
 
-st.write("")
+    st.write("")
 
-spacer, btn_col = st.columns(
-    [5, 1.3]
-)
+    spacer, btn_col = st.columns(
+        [5, 1.3]
+    )
 
-with btn_col:
+    with btn_col:
 
-    if st.button(
-        "➕ เพิ่มรายการ",
-        use_container_width=True,
-        type="primary",
-    ):
-        add_storefront_items_dialog()
+        if st.button(
+            "➕ เพิ่มรายการ",
+            use_container_width=True,
+            type="primary",
+        ):
+            add_storefront_items_dialog()
+
+
+render_storefront_page()
