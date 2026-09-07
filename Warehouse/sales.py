@@ -232,35 +232,45 @@ def _fetch_sales_trend(
     try:
         cursor = conn.cursor(dictionary=True)
 
+        # ใช้ SQL แยกตามช่วงเวลาแทนการประกอบ GROUP BY แบบ f-string
+        # เพื่อให้ MySQL รองรับได้แน่นอนและอ่านง่ายขึ้น
         if period_key == "วันนี้":
-            select_period = "HOUR(sale_date)"
-            group_period = "HOUR(sale_date)"
+            query = """
+                SELECT
+                    HOUR(sale_date) AS period,
+                    COALESCE(SUM(total_amount), 0) AS total_sales
+                FROM sales
+                WHERE sale_date >= %s
+                  AND sale_date < %s
+                GROUP BY HOUR(sale_date)
+                ORDER BY HOUR(sale_date)
+            """
 
         elif period_key == "ปีนี้":
-            select_period = (
-                "DATE_FORMAT(sale_date, '%Y-%m-01')"
-            )
-            group_period = (
-                "YEAR(sale_date), MONTH(sale_date)"
-            )
+            query = """
+                SELECT
+                    DATE_FORMAT(sale_date, '%Y-%m') AS period,
+                    COALESCE(SUM(total_amount), 0) AS total_sales
+                FROM sales
+                WHERE sale_date >= %s
+                  AND sale_date < %s
+                GROUP BY YEAR(sale_date), MONTH(sale_date)
+                ORDER BY YEAR(sale_date), MONTH(sale_date)
+            """
 
         else:
-            select_period = "DATE(sale_date)"
-            group_period = "DATE(sale_date)"
+            query = """
+                SELECT
+                    DATE(sale_date) AS period,
+                    COALESCE(SUM(total_amount), 0) AS total_sales
+                FROM sales
+                WHERE sale_date >= %s
+                  AND sale_date < %s
+                GROUP BY DATE(sale_date)
+                ORDER BY DATE(sale_date)
+            """
 
-        cursor.execute(
-            f"""
-            SELECT
-                {select_period} AS period,
-                COALESCE(SUM(total_amount), 0) AS total_sales
-            FROM sales
-            WHERE sale_date >= %s
-              AND sale_date < %s
-            GROUP BY {group_period}
-            ORDER BY period
-            """,
-            (start_dt, end_dt),
-        )
+        cursor.execute(query, (start_dt, end_dt))
 
         rows = cursor.fetchall()
 
