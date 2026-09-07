@@ -5,6 +5,8 @@ import matplotlib.font_manager as fm
 from io import BytesIO
 import os
 
+from products import load_products_from_db
+
 # =========================================================
 # ตั้งค่าฟอนต์ไทยสำหรับ matplotlib
 # =========================================================
@@ -13,6 +15,8 @@ FONT_PATH = os.path.join(
     "font",
     "2.3.2 THSarabunNew.ttf"
 )
+
+thai_font = None
 
 if os.path.exists(FONT_PATH):
     # ลงทะเบียนฟอนต์กับ matplotlib ก่อน ไม่งั้นจะยังหาไม่เจอ
@@ -98,26 +102,7 @@ st.markdown(
         border-radius: 14px;
         padding: 20px;
         text-align: center;
-        box-sizing: border-box;
-    }
-
-    /* อันดับ 1 สูงสุดและอยู่ตรงกลาง */
-    .podium-card.rank-1 {
-        min-height: 280px;
-        margin-top: 0;
-        padding-top: 28px;
-    }
-
-    /* อันดับ 2 อยู่ซ้าย */
-    .podium-card.rank-2 {
-        min-height: 240px;
-        margin-top: 40px;
-    }
-
-    /* อันดับ 3 อยู่ขวา */
-    .podium-card.rank-3 {
-        min-height: 210px;
-        margin-top: 70px;
+        min-height: 180px;
     }
 
     .podium-rank {
@@ -129,10 +114,6 @@ st.markdown(
         font-size: 20px;
         font-weight: 700;
         margin-top: 8px;
-    }
-
-    .podium-code {
-        margin-top: 4px;
     }
 
     .podium-value {
@@ -160,10 +141,59 @@ st.markdown(
 )
 
 # =========================================================
+# ตัวสร้างไฟล์ดาวน์โหลด (แคชไว้ ไม่ต้องสร้างใหม่ทุก rerun)
+# =========================================================
+
+@st.cache_data(show_spinner=False)
+def _ranking_to_csv_bytes(ranking_df: pd.DataFrame) -> bytes:
+    return ranking_df.to_csv(index=False).encode("utf-8-sig")
+
+
+@st.cache_data(show_spinner=False)
+def _report_to_excel_bytes(
+    ranking_df: pd.DataFrame,
+    top3: pd.DataFrame,
+) -> bytes:
+    excel_buffer = BytesIO()
+
+    with pd.ExcelWriter(
+        excel_buffer,
+        engine="openpyxl"
+    ) as writer:
+
+        ranking_df.to_excel(
+            writer,
+            index=False,
+            sheet_name="รายงานยอดขาย"
+        )
+
+        top3.to_excel(
+            writer,
+            index=False,
+            sheet_name="Top 3"
+        )
+
+    return excel_buffer.getvalue()
+
+
+# =========================================================
 # ข้อมูลยอดขาย
 # =========================================================
 @st.fragment
 def render_sales_page():
+
+    # หมายเหตุ: ดึงมาจาก st.session_state.products (ข้อมูลชุดเดียวกับหน้าคลัง/หน้าร้าน)
+    # แทนข้อมูลตัวอย่างแยกต่างหากแบบเดิม เพื่อให้ตัวเลข "ขายออกไปแล้ว" ตรงกันทุกหน้า
+    #
+    # หมายเหตุสำคัญ: ต้อง guard ไว้เผื่อผู้ใช้เข้าหน้านี้เป็นหน้าแรก
+    # (ไม่เคยผ่านหน้าคลัง/หน้าร้านที่โหลด session_state.products ไว้ก่อน)
+    # ไม่งั้นจะพังทันทีด้วย AttributeError/KeyError
+    #
+    # 1 แถว = สินค้าหนึ่งรายการที่ขาย
+    # =========================================================
+
+    if "products" not in st.session_state:
+        st.session_state.products = load_products_from_db()
 
     products_df = st.session_state.products
 
@@ -180,21 +210,11 @@ def render_sales_page():
         * sales_data["จำนวนขาย"]
     )
 
-    # เรียงสินค้าขายดีจากจำนวนชิ้นที่ขายก่อน
-    # ถ้าจำนวนชิ้นเท่ากัน ใช้ยอดขายเป็นตัวตัดสิน
+    # เรียงจากยอดขายสูงสุด
     ranking_df = sales_data.sort_values(
-        ["จำนวนขาย", "ยอดขาย"],
-        ascending=[False, False],
-        kind="stable",
+        "ยอดขาย",
+        ascending=False
     ).reset_index(drop=True)
-
-    # อันดับจริง ใช้ competition ranking
-    # เช่น 10, 10, 5 จะเป็น 1, 1, 3
-    ranking_df["อันดับจริง"] = (
-        ranking_df["จำนวนขาย"]
-        .rank(method="min", ascending=False)
-        .astype(int)
-    )
 
     # =========================================================
     # หัวข้อ
@@ -217,14 +237,12 @@ def render_sales_page():
         sales_data["จำนวนขาย"].sum()
     ) if not sales_data.empty else 0
 
-    # จำนวนชนิดสินค้าที่ "ขายออกจริง"
-    # ไม่ใช่จำนวนสินค้าทั้งหมดในคลัง
-    sold_products = sales_data[sales_data["จำนวนขาย"] > 0]
-
-    total_products = len(sold_products)
+    total_products = len(
+        sales_data
+    )
 
     average_sales = (
-        sold_products["ยอดขาย"].sum() / total_products
+        total_sales / total_products
         if total_products > 0
         else 0
     )
@@ -279,37 +297,43 @@ def render_sales_page():
 
     st.subheader("🏆 สินค้าขายดีอันดับ 1–3")
 
-    # จัดอันดับเฉพาะสินค้าที่ขายออกจริง
-    # ถ้ายังไม่มีการขาย จะไม่เอาสินค้า 0 ชิ้นมาจัดอันดับมั่ว ๆ
-    sold_ranking = ranking_df[ranking_df["จำนวนขาย"] > 0].copy()
-    top3 = sold_ranking.head(3)
+    top3 = ranking_df.head(3)
 
-    if top3.empty:
-        st.info("ยังไม่มีข้อมูลการขาย จึงยังจัดอันดับ Top 3 ไม่ได้")
-    else:
-        # โพเดียม: อันดับ 2 | อันดับ 1 | อันดับ 3
-        podium_order = [1, 0, 2]
-        medals = ["🥇", "🥈", "🥉"]
+    # จัดลำดับการแสดงผลให้เป็น
+    # อันดับ 2 | อันดับ 1 | อันดับ 3
+    podium_order = [1, 0, 2]
 
-        podium_cols = st.columns(3)
+    podium_cols = st.columns(3)
 
-        for col, index in zip(podium_cols, podium_order):
-            if index >= len(top3):
-                continue
+    medals = ["🥇", "🥈", "🥉"]
 
-            row = top3.iloc[index]
+    for col, index in zip(
+        podium_cols,
+        podium_order
+    ):
 
-            with col:
-                st.markdown(
-                    f"""<div class="podium-card rank-{index + 1}">
-<div class="podium-rank">{medals[index]}</div>
+        if index >= len(top3):
+            continue
+
+        row = top3.iloc[index]
+
+        rank = index + 1
+
+        with col:
+
+            # หมายเหตุ: ห้ามเยื้อง (indent) บรรทัดใดๆ ในสตริง HTML นี้
+            # เพราะ Markdown จะตีความบรรทัดที่ขึ้นต้นด้วยช่องว่าง >=4 ตัว
+            # ว่าเป็น code block แล้วแสดงแท็ก HTML ดิบๆ แทนที่จะ render
+            st.markdown(
+                f"""<div class="podium-card">
+<div class="podium-rank">{medals[rank - 1]}</div>
 <div class="podium-name">{row["ชื่อสินค้า"]}</div>
-<div class="podium-code">รหัส {row["รหัสสินค้า"]}</div>
+<div>รหัส {row["รหัสสินค้า"]}</div>
 <div class="podium-value">ขายได้ {int(row["จำนวนขาย"]):,} ชิ้น</div>
 <div class="podium-value">ยอดขาย ฿{row["ยอดขาย"]:,.2f}</div>
 </div>""",
-                    unsafe_allow_html=True,
-                )
+                unsafe_allow_html=True,
+            )
 
     st.write("")
 
@@ -443,7 +467,10 @@ def render_sales_page():
     ranking_display.insert(
         0,
         "อันดับ",
-        ranking_df["อันดับจริง"].tolist()
+        range(
+            1,
+            len(ranking_display) + 1
+        )
     )
 
     ranking_display["ราคาขาย"] = ranking_display[
@@ -477,42 +504,12 @@ def render_sales_page():
         "หรือจัดทำเอกสารต่อได้"
     )
 
-    # ---------- CSV ----------
-
-    export_ranking_df = ranking_df.drop(
-        columns=["อันดับจริง"],
-        errors="ignore"
-    )
-
-    csv_data = export_ranking_df.to_csv(
-        index=False
-    ).encode("utf-8-sig")
-
-    # ---------- Excel ----------
-
-    excel_buffer = BytesIO()
-
-    with pd.ExcelWriter(
-        excel_buffer,
-        engine="openpyxl"
-    ) as writer:
-
-        export_ranking_df.to_excel(
-            writer,
-            index=False,
-            sheet_name="รายงานยอดขาย"
-        )
-
-        top3.drop(
-            columns=["อันดับจริง"],
-            errors="ignore"
-        ).to_excel(
-            writer,
-            index=False,
-            sheet_name="Top 3"
-        )
-
-    excel_data = excel_buffer.getvalue()
+    # หมายเหตุ: ใช้ st.cache_data เพื่อไม่ให้สร้างไฟล์ CSV/Excel ใหม่
+    # ทุกครั้งที่ fragment rerun (เช่น ผู้ใช้แค่เปลี่ยนตัวกรองด้านบน)
+    # ทั้งที่ CSV/Excel นี้สร้างจาก ranking_df/top3 ซึ่งไม่ได้แปรผัน
+    # ตามตัวกรองเลย — cache ตาม content ของ dataframe แทน
+    csv_data = _ranking_to_csv_bytes(ranking_df)
+    excel_data = _report_to_excel_bytes(ranking_df, top3)
 
     download_col1, download_col2 = st.columns(2)
 
