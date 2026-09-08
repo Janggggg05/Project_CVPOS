@@ -23,9 +23,6 @@ if "authenticated" not in st.session_state:
 if "user_id" not in st.session_state:
     st.session_state["user_id"] = None
 
-if "username" not in st.session_state:
-    st.session_state["username"] = None
-
 
 # =========================================================
 # ยังไม่ได้ Login
@@ -47,7 +44,14 @@ if "products" not in st.session_state:
 # =========================================================
 with st.sidebar:
     st.markdown("### V-POS")
-    st.write(f"ผู้ใช้งาน: {st.session_state['username']}")
+    user_id = st.session_state["user_id"]
+    if user_id == 1:
+        username = st.secrets["admin1"]["username"]
+    elif user_id == 2:
+        username = st.secrets["admin2"]["username"]
+    else:
+        username = "ไม่ทราบชื่อผู้ใช้"
+    st.write(f"ผู้ใช้งาน: {username}")
 
     st.divider()
 
