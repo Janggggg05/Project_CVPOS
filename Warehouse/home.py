@@ -391,7 +391,6 @@ def edit_product_dialog(code):
             step=1.0,
             value=float(row["ราคาขาย"])
         )
-      )
 
     st.write("")
 
