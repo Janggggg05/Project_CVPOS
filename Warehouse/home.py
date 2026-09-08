@@ -367,22 +367,31 @@ def edit_product_dialog(code):
     c1, c2 = st.columns(2)
 
     with c1:
-
-        stock = st.number_input(
-            "จำนวนในคลัง",
+    
+        st.number_input(
+            "จำนวนในคลังปัจจุบัน",
             min_value=0,
             step=1,
-            value=int(row["จำนวนในคลัง"])
+            value=int(row["จำนวนในคลัง"]),
+            disabled=True
         )
-
+    
+        stock_add = st.number_input(
+            "เพิ่มสินค้าเข้าคลัง",
+            min_value=0,
+            step=1,
+            value=0
+        )
+    
     with c2:
-
+    
         price = st.number_input(
             "ราคาขาย (บาท)",
             min_value=0.0,
             step=1.0,
             value=float(row["ราคาขาย"])
         )
+      )
 
     st.write("")
 
