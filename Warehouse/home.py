@@ -452,7 +452,7 @@ def edit_product_dialog(code):
                     new_code=new_code.strip(),
                     name=name.strip(),
                     price=float(price),
-                    stock=int(stock),
+                    stock_add=int(stock_add),
                     display_qty=int(row["จำนวนวางขายหน้าร้าน"]),
                     main_image=main_bytes,
                     new_gallery_images=new_gallery_bytes,
