@@ -134,30 +134,14 @@ def _ensure_storefront_table(conn) -> None:
     cursor.close()
 
 
-@st.cache_resource
+@st.cache_resource(show_spinner=False)
 def _ensure_storefront_table_ready() -> bool:
     """
     รัน _ensure_storefront_table ครั้งเดียวต่อ process
-
-    เดิมฟังก์ชันนี้ถูกเรียกซ้ำในทุกฟังก์ชันอ่าน/เขียนข้อมูล
-    (load_products_from_db, load_storefront_product_ids,
-    get_storefront_product_db, add_storefront_products_db)
-    ทำให้ทุกครั้งที่มีการอ่านข้อมูลต้อง query INFORMATION_SCHEMA
-    เพิ่มอีกอย่างน้อย 1 round-trip ไป DB โดยไม่จำเป็น เพราะหลัง
-    deploy ครั้งแรก โครงสร้างตารางก็จะครบอยู่แล้วตลอดไป
-
-    @st.cache_resource ทำให้ฟังก์ชันนี้รันจริงแค่ครั้งเดียวต่อ
-    process แล้ว cache ผลไว้ เรียกซ้ำกี่ครั้งก็คืนค่าเดิมทันที
-    ไม่ยิง query ซ้ำ
     """
     conn = get_connection()
 
     if conn is None:
-        # ไม่ cache ผล False ไว้ ให้ลองใหม่ในครั้งถัดไปที่เชื่อมต่อได้
-        # (คืนค่าปกติ แต่ไม่ได้ป้องกัน retry เพราะ cache_resource
-        # จะจำผลนี้ไว้เช่นกัน — ถ้าพบว่า DB ล่มตอน start แล้ว
-        # ฟังก์ชันนี้ค้างเป็น False ตลอด ให้ clear cache ด้วย
-        # _ensure_storefront_table_ready.clear() แล้วเรียกใหม่)
         return False
 
     try:
