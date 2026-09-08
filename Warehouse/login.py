@@ -21,6 +21,7 @@ def login():
         if user_id is not None:
             st.session_state["authenticated"] = True
             st.session_state["user_id"] = user_id
+            st.session_state["username"] = username
             st.rerun()
         else:
             st.error("Login failed")
@@ -73,6 +74,7 @@ def verify_login(username: str, password: str):
 def logout():
     st.session_state["authenticated"] = False
     st.session_state.pop("user_id", None)
+    st.session_state.pop("username", None)
     st.session_state.pop("products", None)
 
     st.rerun()
