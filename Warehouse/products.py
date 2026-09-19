@@ -439,10 +439,10 @@ def update_product_db(
     new_code: str,
     name: str,
     price: float,
-    display_qty: int,
-    main_image: bytes | None,
-    new_gallery_images: list[bytes],
     stock: int = 0,
+    display_qty: int = 0,
+    main_image: bytes | None = None,
+    new_gallery_images: list[bytes] | None = None,
     stock_add: int | None = None,
 ):
     """
@@ -451,19 +451,31 @@ def update_product_db(
     display_qty รับไว้เพื่อ compatibility กับโค้ดหน้าเดิม
     แต่จะไม่ถูกแก้จากหน้านี้เด็ดขาด
 
-    stock_add คือจำนวนสินค้าที่ "เพิ่มเข้า" คลัง (บวกเพิ่มจากจำนวนเดิม)
-    ถ้าระบุ stock_add จะถูกบวกเข้ากับจำนวนในคลังปัจจุบันที่อ่านสดจาก DB
-    (ไม่ใช่แทนที่ทั้งหมด — เดิมโค้ดนี้เอา stock_add ไปตั้งเป็น
-    stock_quantity ตรงๆ ซึ่งจะล้างจำนวนคงคลังเดิมทิ้งโดยไม่ได้ตั้งใจ)
-    ถ้าไม่ระบุ stock_add จะใช้ค่า stock ตรงๆ แทน (ของเดิมที่เคยมี)
+    stock_add คือจำนวนสินค้าที่รับเพิ่มเข้าคลัง
+    ถ้าระบุ stock_add จะ "บวกเพิ่ม" จากจำนวนในคลังเดิมใน DB
+    (stock_quantity = stock_quantity + stock_add)
 
-    หมายเหตุ: เดิม 'stock' เป็นพารามิเตอร์บังคับ (ไม่มีค่า default)
-    แต่หน้า home.py เรียกใช้ฟังก์ชันนี้โดยส่งแค่ stock_add โดยไม่ส่ง
-    stock เลย ทำให้เกิด TypeError ทันทีทุกครั้งที่กด "บันทึกการแก้ไข"
-    จึงเพิ่มค่า default ให้ stock เพื่อแก้ปัญหานี้
+    ถ้าไม่ระบุ stock_add จะใช้ stock เป็นจำนวนในคลังใหม่ตรง ๆ
+    (พฤติกรรมเดิม สำหรับโค้ดที่ยังเรียกแบบเก่า)
+
+    จำนวนวางขายหน้าร้านถูกเก็บใน storefront_products
+    และต้องจัดการจากหน้าร้านเท่านั้น
     """
-    if stock_add is not None and stock_add < 0:
+    new_gallery_images = new_gallery_images or []
+
+    if stock_add is not None:
+        add_mode = True
+        stock = int(stock_add or 0)
+    else:
+        add_mode = False
+        stock = int(stock or 0)
+
+    if stock < 0:
         return False, "จำนวนสินค้าที่เพิ่มต้องไม่ติดลบ"
+
+    # ใช้ค่าคงที่ในโค้ดเท่านั้น (ไม่มีข้อมูลจากผู้ใช้) จึงปลอดภัยจาก SQL injection
+    # add_mode -> บวกเพิ่มจากค่าเดิมใน DB (ไม่มี race condition)
+    stock_expr = "stock_quantity + %s" if add_mode else "%s"
 
     conn = get_connection()
     if conn is None:
@@ -472,45 +484,15 @@ def update_product_db(
     try:
         cursor = conn.cursor()
 
-        if stock_add is not None:
-            # ล็อกแถวแล้วอ่านจำนวนคงคลังปัจจุบัน "สดจาก DB" ก่อนบวกเพิ่ม
-            # กันไม่ให้ค่าที่ค้างอยู่ในหน้าจอ (session_state เก่า) ทับ
-            # จำนวนจริงผิดพลาด
-            cursor.execute(
-                """
-                SELECT stock_quantity
-                FROM products
-                WHERE product_id = %s
-                FOR UPDATE
-                """,
-                (code,),
-            )
-            row = cursor.fetchone()
-
-            if row is None:
-                conn.rollback()
-                cursor.close()
-                return False, "ไม่พบสินค้านี้ในระบบ"
-
-            current_stock = int(row[0] or 0)
-            new_stock = current_stock + int(stock_add)
-        else:
-            new_stock = int(stock or 0)
-
-            if new_stock < 0:
-                conn.rollback()
-                cursor.close()
-                return False, "จำนวนสินค้าต้องไม่ติดลบ"
-
         if main_image is not None:
             cursor.execute(
-                """
+                f"""
                 UPDATE products
                 SET
                     product_id = %s,
                     product_name = %s,
                     price = %s,
-                    stock_quantity = %s,
+                    stock_quantity = {stock_expr},
                     image_path = %s
                 WHERE product_id = %s
                 """,
@@ -518,27 +500,27 @@ def update_product_db(
                     new_code,
                     name,
                     price,
-                    new_stock,
+                    stock,
                     main_image,
                     code,
                 ),
             )
         else:
             cursor.execute(
-                """
+                f"""
                 UPDATE products
                 SET
                     product_id = %s,
                     product_name = %s,
                     price = %s,
-                    stock_quantity = %s
+                    stock_quantity = {stock_expr}
                 WHERE product_id = %s
                 """,
                 (
                     new_code,
                     name,
                     price,
-                    new_stock,
+                    stock,
                     code,
                 ),
             )
