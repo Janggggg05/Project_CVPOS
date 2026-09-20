@@ -3,6 +3,8 @@ import cv2
 from PySide6.QtCore import QTimer, Qt
 from PySide6.QtGui import QImage, QPixmap
 
+from POS_Model1 import detect_objects
+
 
 class Camera:
     def __init__(self, camera_label):
@@ -15,10 +17,14 @@ class Camera:
         self.last_frame = None
         self.is_capturing = False
 
+        # เก็บผลการตรวจจับล่าสุด
+        self.last_objects = []
+
     def start_camera(self):
         if self.cap is not None and self.cap.isOpened():
             return
 
+        # ใช้กล้องตัวเดิมของแก
         self.cap = cv2.VideoCapture(0)
 
         if not self.cap.isOpened():
@@ -29,7 +35,10 @@ class Camera:
         self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
 
         self.is_capturing = False
-        self.timer.start(30)
+
+        # Model 1 ไม่จำเป็นต้องรัน 30 FPS
+        # 100 ms = ประมาณ 10 FPS
+        self.timer.start(100)
 
         return True
 
@@ -45,14 +54,41 @@ class Camera:
         # กลับภาพซ้าย-ขวา
         frame = cv2.flip(frame, 1)
 
+        # กลับภาพบน-ล่าง
+        frame = cv2.flip(frame, 0)
+
+        # เก็บภาพต้นฉบับล่าสุด
         self.last_frame = frame.copy()
 
-        self.show_frame(frame)
+        # ==================================================
+        # Model 1 ตรวจจับ Object แบบ Real-time
+        # ==================================================
+
+        try:
+            annotated_frame, objects = detect_objects(
+                frame,
+                conf=0.5
+            )
+
+            # เก็บผลล่าสุด
+            self.last_objects = objects
+
+            # แสดงภาพที่มี Bounding Box
+            self.show_frame(annotated_frame)
+
+        except Exception as e:
+            print(f"Model 1 Error: {e}")
+
+            # ถ้า Model มีปัญหา กล้องยังแสดงภาพได้
+            self.show_frame(frame)
 
     def show_frame(self, frame):
         """แสดงภาพให้เต็มพื้นที่ QLabel"""
 
-        frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+        frame_rgb = cv2.cvtColor(
+            frame,
+            cv2.COLOR_BGR2RGB
+        )
 
         height, width, channel = frame_rgb.shape
         bytes_per_line = channel * width
@@ -75,8 +111,15 @@ class Camera:
         )
 
         # ตัดส่วนที่เกินออกตรงกลาง
-        x = (pixmap.width() - self.camera_label.width()) // 2
-        y = (pixmap.height() - self.camera_label.height()) // 2
+        x = (
+            pixmap.width()
+            - self.camera_label.width()
+        ) // 2
+
+        y = (
+            pixmap.height()
+            - self.camera_label.height()
+        ) // 2
 
         pixmap = pixmap.copy(
             x,
@@ -93,18 +136,42 @@ class Camera:
         if self.last_frame is None:
             return None
 
+        # หยุดกล้อง
         self.timer.stop()
         self.is_capturing = True
 
-        self.show_frame(self.last_frame)
+        # ตรวจจับภาพสุดท้ายอีกครั้ง
+        try:
+            annotated_frame, objects = detect_objects(
+                self.last_frame,
+                conf=0.5
+            )
 
+            self.last_objects = objects
+
+            print("ถ่ายภาพสินค้าเรียบร้อย")
+            print(
+                f"ตรวจพบ Object จำนวน {len(objects)} ชิ้น"
+            )
+
+            # แสดงภาพที่มี Bounding Box
+            self.show_frame(annotated_frame)
+
+        except Exception as e:
+            print(f"Model 1 Error: {e}")
+
+            self.show_frame(self.last_frame)
+
+        # คืนภาพต้นฉบับ
+        # สำหรับนำไปใช้กับ Model 2 ต่อ
         return self.last_frame.copy()
 
     def retake(self):
         """กลับไปแสดงภาพสด"""
 
         self.is_capturing = False
-        self.timer.start(30)
+
+        self.timer.start(100)
 
     def stop_camera(self):
         """ปิดกล้อง"""

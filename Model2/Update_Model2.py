@@ -47,19 +47,20 @@ from ultralytics import YOLO
 # CONFIG
 # =========================================================
 
-MODEL1_PATH = Path(
-    r"C:\WorkandProject\Project_MLDL\POS\Model1_OBB.pt"
-)
+# โฟลเดอร์รากของโปรเจกต์ Project_CVPOS
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+MODEL2_ROOT = Path(__file__).resolve().parent
 
+# Model 1 อยู่ในโฟลเดอร์ POS ของโปรเจกต์เดียวกัน
+MODEL1_PATH = PROJECT_ROOT / "POS" / "Model1_OBB.pt"
+
+# โมเดลตั้งต้นสำหรับฝึก Model 2
+# Ultralytics จะดาวน์โหลดไฟล์นี้อัตโนมัติหากยังไม่มีในเครื่อง
 MODEL2_BASE_MODEL = "yolo12s.pt"
 
-DATASET_ROOT = Path(
-    r"C:\WorkandProject\Project_MLDL\POS\Model2_DATASET"
-)
-
-TRANMODEL_ROOT = Path(
-    r"C:\WorkandProject\Project_MLDL\POS\tranmodel"
-)
+# Dataset และผลลัพธ์อยู่ในโฟลเดอร์ Model2 (ไม่ต้องใช้ Windows absolute path)
+DATASET_ROOT = MODEL2_ROOT / "Model2_DATASET"
+TRANMODEL_ROOT = MODEL2_ROOT / "tranmodel"
 
 CROPS_ROOT = TRANMODEL_ROOT / "crops"
 YOLO_ROOT = TRANMODEL_ROOT / "yolo_dataset"
