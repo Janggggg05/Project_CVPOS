@@ -3,7 +3,7 @@ Update_Model2.py
 ================
 Pipeline เวอร์ชันแรก:
 
-1) อ่านภาพจากโฟลเดอร์ Model2_DATASET/<รหัสสินค้า>/
+1) ดึงรูปภาพจาก SQL ตาราง product_images แล้วสร้างโฟลเดอร์อัตโนมัติ
 2) ใช้ Model 1 OBB ตรวจจับวัตถุ
 3) Crop + หมุนวัตถุให้ตรงด้วย Perspective Transform
 4) สร้าง Dataset สำหรับ Model 2 แบบ YOLO Detection
@@ -15,7 +15,7 @@ Pipeline เวอร์ชันแรก:
 
 โครงสร้างที่คาดหวัง:
 
-Model2_DATASET/
+SQL_DATASET/
 ├── 885xxxx/
 │   ├── image_01.jpg
 │   ├── image_02.jpg
@@ -35,6 +35,7 @@ from __future__ import annotations
 import argparse
 import random
 import shutil
+import sys
 from collections import defaultdict
 from pathlib import Path
 
@@ -43,24 +44,47 @@ import numpy as np
 from ultralytics import YOLO
 
 
+# ทำให้สามารถ import Warehouse/connect_db.py ได้เมื่อรันไฟล์จากโฟลเดอร์ Model2
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+try:
+    from Warehouse.connect_db import get_connection
+except ImportError as error:
+    raise ImportError(
+        f"Import Warehouse.connect_db ไม่สำเร็จ (PROJECT_ROOT={PROJECT_ROOT}) "
+        f"สคริปต์นี้สมมติว่าตัวเองอยู่ในโฟลเดอร์ย่อยขั้นเดียวใต้ root โปรเจกต์ "
+        f"ที่มีโฟลเดอร์ Warehouse/connect_db.py อยู่ ถ้าย้ายไฟล์นี้ไปที่อื่น "
+        f"ให้ปรับ PROJECT_ROOT ให้ชี้ถูกที่: {error}"
+    ) from error
+
+
 # =========================================================
 # CONFIG
 # =========================================================
 
-# โฟลเดอร์รากของโปรเจกต์ Project_CVPOS
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-MODEL2_ROOT = Path(__file__).resolve().parent
+BASE_DIR = Path(__file__).resolve().parent
 
 # Model 1 อยู่ในโฟลเดอร์ POS ของโปรเจกต์เดียวกัน
 MODEL1_PATH = PROJECT_ROOT / "POS" / "Model1_OBB.pt"
 
-# โมเดลตั้งต้นสำหรับฝึก Model 2
-# Ultralytics จะดาวน์โหลดไฟล์นี้อัตโนมัติหากยังไม่มีในเครื่อง
 MODEL2_BASE_MODEL = "yolo12s.pt"
 
-# Dataset และผลลัพธ์อยู่ในโฟลเดอร์ Model2 (ไม่ต้องใช้ Windows absolute path)
-DATASET_ROOT = MODEL2_ROOT / "Model2_DATASET"
-TRANMODEL_ROOT = MODEL2_ROOT / "tranmodel"
+# Dataset จะถูกสร้างอัตโนมัติจากข้อมูลใน TiDB Cloud
+DATASET_ROOT = BASE_DIR / "SQL_DATASET"
+
+# โฟลเดอร์ชั่วคราวสำหรับ sync: เขียนข้อมูลใหม่ลงที่นี่ให้ครบก่อน แล้วค่อยสลับ
+# มาแทน DATASET_ROOT ทีเดียวตอนจบ (กัน DATASET_ROOT เดิมหายถ้า sync ล้มเหลว
+# กลางทาง เช่น การเชื่อมต่อฐานข้อมูลหลุด)
+DATASET_ROOT_TMP = BASE_DIR / "SQL_DATASET_tmp"
+
+# จำนวนแถวที่ดึงต่อรอบจาก cursor แทนการ fetchall() ทีเดียวทั้งหมด
+# ป้องกันการโหลดรูปภาพทุกแถว (BLOB) เข้าหน่วยความจำพร้อมกันทั้งหมด
+SQL_FETCH_BATCH_SIZE = 200
+
+# ผลลัพธ์การ Crop และ YOLO Dataset
+TRANMODEL_ROOT = BASE_DIR / "tranmodel"
 
 CROPS_ROOT = TRANMODEL_ROOT / "crops"
 YOLO_ROOT = TRANMODEL_ROOT / "yolo_dataset"
@@ -87,6 +111,134 @@ IMAGE_EXTENSIONS = {
     ".webp",
     ".bmp",
 }
+
+
+# =========================================================
+# SQL DATASET SYNC
+# =========================================================
+
+def _image_bytes_to_jpg(image_data: bytes, output_path: Path) -> bool:
+    """แปลง BLOB รูปภาพจาก SQL เป็นไฟล์ JPG ที่ OpenCV อ่านได้"""
+    try:
+        buffer = np.frombuffer(image_data, dtype=np.uint8)
+        image = cv2.imdecode(buffer, cv2.IMREAD_COLOR)
+
+        if image is None or image.size == 0:
+            return False
+
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        return bool(
+            cv2.imwrite(
+                str(output_path),
+                image,
+                [int(cv2.IMWRITE_JPEG_QUALITY), 95],
+            )
+        )
+    except Exception as error:
+        log(f"แปลงรูปภาพไม่สำเร็จ: {error}")
+        return False
+
+
+def sync_dataset_from_sql() -> int:
+    """
+    ดึง product_id และ image_data จากตาราง product_images ใน TiDB Cloud
+    แล้วสร้างโฟลเดอร์ SQL_DATASET/<รหัสสินค้า>/ ให้โดยอัตโนมัติ
+
+    เขียนข้อมูลลง DATASET_ROOT_TMP ให้ครบสมบูรณ์ก่อน แล้วค่อยสลับมาแทน
+    DATASET_ROOT ทีเดียวตอนจบ (atomic swap) เพื่อไม่ให้ Dataset เดิมที่เคย
+    sync สำเร็จไว้หายไป หากรอบใหม่ล้มเหลวกลางทาง เช่น การเชื่อมต่อฐานข้อมูล
+    หลุดระหว่างดึงข้อมูล
+
+    คืนค่าจำนวนรูปภาพที่บันทึกสำเร็จ
+    """
+    log("กำลังดึง Dataset จาก SQL...")
+
+    conn = get_connection()
+    if conn is None:
+        raise ConnectionError(
+            "เชื่อมต่อฐานข้อมูลไม่สำเร็จ กรุณาตรวจสอบ Streamlit secrets "
+            "หรือการตั้งค่าฐานข้อมูลใน Warehouse/connect_db.py"
+        )
+
+    # sync ลงโฟลเดอร์ชั่วคราวก่อน ไม่แตะ DATASET_ROOT ตัวจริงจนกว่าจะสำเร็จ
+    clean_directory(DATASET_ROOT_TMP)
+
+    saved_count = 0
+    skipped_count = 0
+
+    try:
+        try:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                SELECT
+                    pi.product_id,
+                    pi.image_id,
+                    pi.image_data
+                FROM product_images AS pi
+                INNER JOIN products AS p
+                    ON p.product_id = pi.product_id
+                WHERE pi.image_data IS NOT NULL
+                ORDER BY pi.product_id, pi.sort_order, pi.image_id
+                """
+            )
+
+            while True:
+                # ดึงทีละ batch แทน fetchall() ทั้งหมดในครั้งเดียว เพื่อไม่ให้
+                # BLOB รูปภาพทุกแถวถูกโหลดเข้าหน่วยความจำพร้อมกันทั้งหมด
+                rows = cursor.fetchmany(SQL_FETCH_BATCH_SIZE)
+
+                if not rows:
+                    break
+
+                for product_id, image_id, image_data in rows:
+                    if image_data is None:
+                        skipped_count += 1
+                        continue
+
+                    if isinstance(image_data, memoryview):
+                        image_data = image_data.tobytes()
+                    else:
+                        image_data = bytes(image_data)
+
+                    product_folder = DATASET_ROOT_TMP / str(product_id)
+                    output_path = product_folder / f"image_{image_id}.jpg"
+
+                    if _image_bytes_to_jpg(image_data, output_path):
+                        saved_count += 1
+                    else:
+                        skipped_count += 1
+                        log(
+                            f"ข้ามรูปภาพที่อ่านไม่ได้: "
+                            f"product_id={product_id}, image_id={image_id}"
+                        )
+
+            cursor.close()
+
+        finally:
+            conn.close()
+
+        log(
+            f"Sync SQL เสร็จ: บันทึก {saved_count} รูป, "
+            f"ข้าม {skipped_count} รูป"
+        )
+
+        if saved_count == 0:
+            raise RuntimeError(
+                "ไม่พบรูปภาพที่นำไปสร้าง Dataset ได้จาก product_images"
+            )
+
+    except BaseException:
+        # sync ไม่สำเร็จ: ล้างโฟลเดอร์ชั่วคราวทิ้ง แต่ไม่แตะ DATASET_ROOT เดิม
+        shutil.rmtree(DATASET_ROOT_TMP, ignore_errors=True)
+        raise
+
+    # sync สำเร็จครบแล้วเท่านั้นถึงจะมาถึงจุดนี้ ค่อยสลับโฟลเดอร์
+    if DATASET_ROOT.exists():
+        shutil.rmtree(DATASET_ROOT)
+    DATASET_ROOT_TMP.rename(DATASET_ROOT)
+
+    return saved_count
 
 
 # =========================================================
@@ -591,6 +743,9 @@ def main() -> None:
     if args.train_only:
         train_model2()
         return
+
+    # ทุกครั้งที่เตรียม Dataset ให้ดึงข้อมูลล่าสุดจาก SQL ก่อน
+    sync_dataset_from_sql()
 
     classes = list_product_classes()
 
