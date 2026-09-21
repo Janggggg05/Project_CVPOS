@@ -1,10 +1,11 @@
 """
 Update_Model2.py
 ================
-Pipeline เวอร์ชันแรก:
+Pipeline (แบบ incremental):
 
-1) ดึงรูปภาพจาก SQL ตาราง product_images แล้วสร้างโฟลเดอร์อัตโนมัติ
-2) ใช้ Model 1 OBB ตรวจจับวัตถุ
+1) ดึงรูปภาพใหม่จาก SQL ตาราง product_images (ข้ามรูปที่มีในเครื่องแล้ว)
+   แล้วสร้างโฟลเดอร์อัตโนมัติ
+2) ใช้ Model 1 OBB ตรวจจับวัตถุ (เฉพาะภาพที่ยังไม่เคยครอป)
 3) Crop + หมุนวัตถุให้ตรงด้วย Perspective Transform
 4) สร้าง Dataset สำหรับ Model 2 แบบ YOLO Detection
    - ภาพที่ Crop แล้วจะมีสินค้า 1 ชิ้นเต็มภาพ
@@ -12,6 +13,12 @@ Pipeline เวอร์ชันแรก:
 5) แบ่ง train / val / test
 6) สร้าง data.yaml
 7) Train Model 2
+
+การทำงานแบบ incremental:
+- รอบแรกจะดึงรูปทั้งหมดจาก SQL และครอปทั้งหมด
+- ทุกครั้งที่กดปุ่มอัพเดทโมเดลบนเว็บ จะดึงเฉพาะรูปใหม่ และให้ Model 1 ครอปเฉพาะภาพใหม่
+- รูป/สินค้าที่ถูกลบบนเว็บจะถูกลบออกจากเครื่องด้วย (PRUNE_DELETED)
+- ถ้าแก้โค้ด crop หรือเปลี่ยน Model 1 ให้รันด้วย --rebuild-crops หนึ่งครั้ง
 
 โครงสร้างที่คาดหวัง:
 
@@ -71,17 +78,14 @@ MODEL1_PATH = PROJECT_ROOT / "POS" / "Model1_OBB.pt"
 
 MODEL2_BASE_MODEL = "yolo12s.pt"
 
-# Dataset จะถูกสร้างอัตโนมัติจากข้อมูลใน TiDB Cloud
+# Dataset จะถูกสร้างอัตโนมัติจากข้อมูลใน TiDB Cloud (เก็บถาวร อัพเดทแบบ incremental)
 DATASET_ROOT = BASE_DIR / "SQL_DATASET"
 
-# โฟลเดอร์ชั่วคราวสำหรับ sync: เขียนข้อมูลใหม่ลงที่นี่ให้ครบก่อน แล้วค่อยสลับ
-# มาแทน DATASET_ROOT ทีเดียวตอนจบ (กัน DATASET_ROOT เดิมหายถ้า sync ล้มเหลว
-# กลางทาง เช่น การเชื่อมต่อฐานข้อมูลหลุด)
-DATASET_ROOT_TMP = BASE_DIR / "SQL_DATASET_tmp"
+# จำนวนรูปภาพ (BLOB) ที่ดึงต่อ 1 query ยิ่งน้อยยิ่งใช้ memory ของ tidb-server น้อย
+SQL_FETCH_BATCH_SIZE = 20
 
-# จำนวนแถวที่ดึงต่อรอบจาก cursor แทนการ fetchall() ทีเดียวทั้งหมด
-# ป้องกันการโหลดรูปภาพทุกแถว (BLOB) เข้าหน่วยความจำพร้อมกันทั้งหมด
-SQL_FETCH_BATCH_SIZE = 200
+# ลบไฟล์ในเครื่องที่ไม่มีใน SQL แล้ว (รูป/สินค้าที่ถูกลบบนเว็บ)
+PRUNE_DELETED = True
 
 # ผลลัพธ์การ Crop และ YOLO Dataset
 TRANMODEL_ROOT = BASE_DIR / "tranmodel"
@@ -90,7 +94,7 @@ CROPS_ROOT = TRANMODEL_ROOT / "crops"
 YOLO_ROOT = TRANMODEL_ROOT / "yolo_dataset"
 DATA_YAML = YOLO_ROOT / "data.yaml"
 
-CONF_THRESHOLD = 0.10
+CONF_THRESHOLD = 0.50
 IMAGE_SIZE = 640
 
 EPOCHS = 100
@@ -127,31 +131,55 @@ def _image_bytes_to_jpg(image_data: bytes, output_path: Path) -> bool:
             return False
 
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        return bool(
-            cv2.imwrite(
-                str(output_path),
-                image,
-                [int(cv2.IMWRITE_JPEG_QUALITY), 95],
-            )
+
+        # เขียนไฟล์ชั่วคราวก่อน แล้วค่อยเปลี่ยนชื่อ เพื่อไม่ให้เหลือไฟล์ที่เขียนไม่จบ
+        temp_path = output_path.with_name(f"{output_path.stem}.part.jpg")
+        ok = cv2.imwrite(
+            str(temp_path),
+            image,
+            [int(cv2.IMWRITE_JPEG_QUALITY), 95],
         )
+
+        if not ok:
+            temp_path.unlink(missing_ok=True)
+            return False
+
+        temp_path.replace(output_path)
+        return True
     except Exception as error:
         log(f"แปลงรูปภาพไม่สำเร็จ: {error}")
         return False
 
 
+def prune_deleted_images(expected_paths: set[Path]) -> int:
+    """ลบรูปในเครื่องที่ไม่มีใน SQL แล้ว และลบโฟลเดอร์สินค้าที่ว่าง"""
+    removed = 0
+
+    for image_path in list_images(DATASET_ROOT):
+        if image_path not in expected_paths:
+            image_path.unlink(missing_ok=True)
+            removed += 1
+
+    for folder in DATASET_ROOT.iterdir():
+        if folder.is_dir() and not any(folder.iterdir()):
+            folder.rmdir()
+
+    return removed
+
+
 def sync_dataset_from_sql() -> int:
     """
-    ดึง product_id และ image_data จากตาราง product_images ใน TiDB Cloud
-    แล้วสร้างโฟลเดอร์ SQL_DATASET/<รหัสสินค้า>/ ให้โดยอัตโนมัติ
+    Sync แบบ incremental: ดึงเฉพาะรูปใหม่จาก product_images ลง
+    SQL_DATASET/<รหัสสินค้า>/image_<image_id>.jpg และข้ามรูปที่มีอยู่แล้ว
 
-    เขียนข้อมูลลง DATASET_ROOT_TMP ให้ครบสมบูรณ์ก่อน แล้วค่อยสลับมาแทน
-    DATASET_ROOT ทีเดียวตอนจบ (atomic swap) เพื่อไม่ให้ Dataset เดิมที่เคย
-    sync สำเร็จไว้หายไป หากรอบใหม่ล้มเหลวกลางทาง เช่น การเชื่อมต่อฐานข้อมูล
-    หลุดระหว่างดึงข้อมูล
+    ขั้นที่ 1: ดึงเฉพาะ image_id / product_id (ไม่มี BLOB)
+    ขั้นที่ 2: ดึง BLOB เฉพาะรูปที่ยังไม่มีไฟล์ ทีละกลุ่มเล็ก ๆ
+              (WHERE image_id IN (...) ไม่มี ORDER BY บน BLOB)
+              เพื่อไม่ให้ tidb-server ใช้ memory เกินลิมิต
 
-    คืนค่าจำนวนรูปภาพที่บันทึกสำเร็จ
+    คืนค่าจำนวนรูปใหม่ที่บันทึกสำเร็จ
     """
-    log("กำลังดึง Dataset จาก SQL...")
+    log("กำลังตรวจสอบรูปใหม่จาก SQL...")
 
     conn = get_connection()
     if conn is None:
@@ -160,83 +188,109 @@ def sync_dataset_from_sql() -> int:
             "หรือการตั้งค่าฐานข้อมูลใน Warehouse/connect_db.py"
         )
 
-    # sync ลงโฟลเดอร์ชั่วคราวก่อน ไม่แตะ DATASET_ROOT ตัวจริงจนกว่าจะสำเร็จ
-    clean_directory(DATASET_ROOT_TMP)
+    DATASET_ROOT.mkdir(parents=True, exist_ok=True)
+
+    # เก็บกวาดไฟล์ชั่วคราวที่ค้างจากรอบที่ถูกขัดจังหวะ
+    for leftover in DATASET_ROOT.rglob("*.part.jpg"):
+        leftover.unlink(missing_ok=True)
 
     saved_count = 0
     skipped_count = 0
 
     try:
-        try:
-            cursor = conn.cursor()
-            cursor.execute(
-                """
-                SELECT
-                    pi.product_id,
-                    pi.image_id,
-                    pi.image_data
-                FROM product_images AS pi
-                INNER JOIN products AS p
-                    ON p.product_id = pi.product_id
-                WHERE pi.image_data IS NOT NULL
-                ORDER BY pi.product_id, pi.sort_order, pi.image_id
-                """
+        cursor = conn.cursor()
+
+        cursor.execute(
+            """
+            SELECT
+                pi.image_id,
+                pi.product_id
+            FROM product_images AS pi
+            INNER JOIN products AS p
+                ON p.product_id = pi.product_id
+            WHERE pi.image_data IS NOT NULL
+            ORDER BY pi.product_id, pi.sort_order, pi.image_id
+            """
+        )
+        image_refs = cursor.fetchall()
+
+        # กันกรณี query คืนค่าว่างผิดปกติ แล้วไปลบ Dataset เดิมทิ้งทั้งหมด
+        if not image_refs:
+            raise RuntimeError(
+                "ไม่พบรูปภาพใน product_images (ไม่แตะ Dataset เดิม)"
             )
 
-            while True:
-                # ดึงทีละ batch แทน fetchall() ทั้งหมดในครั้งเดียว เพื่อไม่ให้
-                # BLOB รูปภาพทุกแถวถูกโหลดเข้าหน่วยความจำพร้อมกันทั้งหมด
-                rows = cursor.fetchmany(SQL_FETCH_BATCH_SIZE)
+        expected_paths: set[Path] = set()
+        new_refs: list[tuple] = []
 
-                if not rows:
-                    break
+        for image_id, product_id in image_refs:
+            image_path = DATASET_ROOT / str(product_id) / f"image_{image_id}.jpg"
+            expected_paths.add(image_path)
 
-                for product_id, image_id, image_data in rows:
-                    if image_data is None:
-                        skipped_count += 1
-                        continue
-
-                    if isinstance(image_data, memoryview):
-                        image_data = image_data.tobytes()
-                    else:
-                        image_data = bytes(image_data)
-
-                    product_folder = DATASET_ROOT_TMP / str(product_id)
-                    output_path = product_folder / f"image_{image_id}.jpg"
-
-                    if _image_bytes_to_jpg(image_data, output_path):
-                        saved_count += 1
-                    else:
-                        skipped_count += 1
-                        log(
-                            f"ข้ามรูปภาพที่อ่านไม่ได้: "
-                            f"product_id={product_id}, image_id={image_id}"
-                        )
-
-            cursor.close()
-
-        finally:
-            conn.close()
+            if not image_path.exists():
+                new_refs.append((image_id, product_id))
 
         log(
-            f"Sync SQL เสร็จ: บันทึก {saved_count} รูป, "
-            f"ข้าม {skipped_count} รูป"
+            f"ใน SQL มี {len(image_refs)} รูป, "
+            f"มีในเครื่องแล้ว {len(image_refs) - len(new_refs)} รูป, "
+            f"รูปใหม่ {len(new_refs)} รูป"
         )
 
-        if saved_count == 0:
-            raise RuntimeError(
-                "ไม่พบรูปภาพที่นำไปสร้าง Dataset ได้จาก product_images"
+        for start in range(0, len(new_refs), SQL_FETCH_BATCH_SIZE):
+            batch = new_refs[start:start + SQL_FETCH_BATCH_SIZE]
+            product_by_image = {
+                image_id: product_id for image_id, product_id in batch
+            }
+
+            placeholders = ", ".join(["%s"] * len(product_by_image))
+            cursor.execute(
+                f"""
+                SELECT image_id, image_data
+                FROM product_images
+                WHERE image_id IN ({placeholders})
+                """,
+                tuple(product_by_image.keys()),
             )
 
-    except BaseException:
-        # sync ไม่สำเร็จ: ล้างโฟลเดอร์ชั่วคราวทิ้ง แต่ไม่แตะ DATASET_ROOT เดิม
-        shutil.rmtree(DATASET_ROOT_TMP, ignore_errors=True)
-        raise
+            for image_id, image_data in cursor.fetchall():
+                product_id = product_by_image[image_id]
 
-    # sync สำเร็จครบแล้วเท่านั้นถึงจะมาถึงจุดนี้ ค่อยสลับโฟลเดอร์
-    if DATASET_ROOT.exists():
-        shutil.rmtree(DATASET_ROOT)
-    DATASET_ROOT_TMP.rename(DATASET_ROOT)
+                if image_data is None:
+                    skipped_count += 1
+                    continue
+
+                if isinstance(image_data, memoryview):
+                    image_data = image_data.tobytes()
+                else:
+                    image_data = bytes(image_data)
+
+                output_path = (
+                    DATASET_ROOT / str(product_id) / f"image_{image_id}.jpg"
+                )
+
+                if _image_bytes_to_jpg(image_data, output_path):
+                    saved_count += 1
+                else:
+                    skipped_count += 1
+                    log(
+                        f"ข้ามรูปภาพที่อ่านไม่ได้: "
+                        f"product_id={product_id}, image_id={image_id}"
+                    )
+
+        cursor.close()
+
+    finally:
+        conn.close()
+
+    removed_count = 0
+    if PRUNE_DELETED:
+        removed_count = prune_deleted_images(expected_paths)
+
+    log(
+        f"Sync SQL เสร็จ: รูปใหม่ {saved_count}, "
+        f"ข้าม/อ่านไม่ได้ {skipped_count}, "
+        f"ลบที่ไม่มีใน SQL แล้ว {removed_count}"
+    )
 
     return saved_count
 
@@ -294,6 +348,9 @@ def order_points(points: np.ndarray) -> np.ndarray:
     """
     จัดลำดับจุดเป็น:
     top-left, top-right, bottom-right, bottom-left
+
+    เรียงตามมุมรอบจุดศูนย์กลาง (ตามเข็มนาฬิกาบนภาพ) จึงได้ 4 จุดไม่ซ้ำเสมอ
+    แม้กล่องจะเอียงใกล้ 45° ซึ่งวิธี sum/diff เดิมทำให้จุดซ้ำได้
     """
     points = np.asarray(points, dtype=np.float32)
 
@@ -302,17 +359,16 @@ def order_points(points: np.ndarray) -> np.ndarray:
             f"ต้องการจุด 4 จุด แต่ได้รับ shape={points.shape}"
         )
 
-    ordered = np.zeros((4, 2), dtype=np.float32)
+    center = points.mean(axis=0)
+    angles = np.arctan2(
+        points[:, 1] - center[1],
+        points[:, 0] - center[0],
+    )
+    ordered = points[np.argsort(angles)]  # TL, TR, BR, BL (cyclic)
 
-    point_sum = points.sum(axis=1)
-    point_diff = np.diff(points, axis=1).reshape(-1)
-
-    ordered[0] = points[np.argmin(point_sum)]   # top-left
-    ordered[2] = points[np.argmax(point_sum)]   # bottom-right
-    ordered[1] = points[np.argmin(point_diff)]  # top-right
-    ordered[3] = points[np.argmax(point_diff)]  # bottom-left
-
-    return ordered
+    # หมุนลำดับให้จุดที่อยู่ซ้ายบนสุด (x+y น้อยสุด) มาเป็นจุดแรก
+    start = int(np.argmin(ordered.sum(axis=1)))
+    return np.roll(ordered, -start, axis=0)
 
 
 def perspective_crop(
@@ -321,7 +377,8 @@ def perspective_crop(
     padding: int = 8,
 ) -> np.ndarray | None:
     """
-    Crop วัตถุจาก OBB แล้วหมุนให้เป็นแนวตรงด้วย Perspective Transform
+    Crop วัตถุจาก OBB แล้วปรับเป็นสี่เหลี่ยมตรงด้วย Perspective Transform
+    โดยคงทิศทางตามที่วัตถุปรากฏในภาพ (ไม่บังคับให้เป็นแนวนอน)
     """
     try:
         rect = order_points(corners)
@@ -336,11 +393,6 @@ def perspective_crop(
 
         if width < 5 or height < 5:
             return None
-
-        # ป้องกันภาพบางกรณีที่หมุนแล้วกลับด้านผิดทิศ
-        if height > width:
-            rect = np.roll(rect, 1, axis=0)
-            width, height = height, width
 
         output_width = width + (padding * 2)
         output_height = height + (padding * 2)
@@ -375,6 +427,11 @@ def perspective_crop(
         return None
 
 
+def crop_name_for(image_path: Path) -> str:
+    """ชื่อไฟล์ crop ของภาพต้นฉบับ (ใช้ทั้งตอนสร้างและตอนเช็คว่ามีแล้ว)"""
+    return f"{image_path.stem}_object_001.jpg"
+
+
 def detect_and_crop(
     model: YOLO,
     image_path: Path,
@@ -382,12 +439,13 @@ def detect_and_crop(
     conf: float,
 ) -> list[Path]:
     """
-    ใช้ Model 1 OBB ตรวจจับภาพหนึ่งภาพ แล้วบันทึก crop ทุกวัตถุ
-    คืนค่า list ของ path ไฟล์ crop ที่บันทึกสำเร็จ (ตรงตัว ไม่ต้องพึ่ง
-    การ diff ชื่อไฟล์ในโฟลเดอร์ภายหลัง ซึ่งเคยผิดพลาดเมื่อชื่อไฟล์
-    ระหว่างภาพต่างๆ เรียงลำดับตัวอักษรไม่ตรงกับลำดับที่ประมวลผลจริง
-    เช่น "img10_..." เรียงมาก่อน "img1_..." ทำให้ diff ตามช่วงดัชนี
-    เจอไฟล์ผิดตัว)
+    ใช้ Model 1 OBB ตรวจจับภาพหนึ่งภาพ แล้วเลือกเพียง 1 กรอบ
+    ที่มี confidence สูงสุด เพื่อสร้าง crop เดียวต่อภาพต้นฉบับ
+
+    เหตุผล:
+    - Dataset ของเราแต่ละภาพมีสินค้าเพียง 1 ชิ้น
+    - ไม่บันทึกทุก detection เพราะอาจทำให้เกิดหลาย crop ต่อภาพ
+    - ยังคงใช้ perspective_crop() เดิมเพื่อปรับมุมมองจาก OBB
     """
     image = cv2.imread(str(image_path))
 
@@ -414,60 +472,78 @@ def detect_and_crop(
     xyxyxyxy = result.obb.xyxyxyxy.cpu().numpy()
     confidences = result.obb.conf.cpu().numpy()
 
-    saved_paths: list[Path] = []
+    # เลือก Detection ที่มี confidence สูงสุดเพียงกรอบเดียว
+    best_index = int(np.argmax(confidences))
+    best_confidence = float(confidences[best_index])
+    best_corners = xyxyxyxy[best_index]
 
-    for index, (corners, confidence) in enumerate(
-        zip(xyxyxyxy, confidences),
-        start=1,
-    ):
-        if float(confidence) < conf:
-            continue
-
-        cropped = perspective_crop(image, corners)
-
-        if cropped is None:
-            continue
-
-        output_name = (
-            f"{image_path.stem}_object_{index:03d}.jpg"
+    if best_confidence < conf:
+        log(
+            f"ข้ามภาพ {image_path.name}: "
+            f"confidence สูงสุด {best_confidence:.3f} < {conf:.3f}"
         )
-        output_path = output_folder / output_name
+        return []
 
-        success = cv2.imwrite(
-            str(output_path),
-            cropped,
-            [int(cv2.IMWRITE_JPEG_QUALITY), 95],
-        )
+    cropped = perspective_crop(image, best_corners)
 
-        if success:
-            saved_paths.append(output_path)
+    if cropped is None:
+        log(f"Crop ไม่สำเร็จ: {image_path.name}")
+        return []
 
-    return saved_paths
+    # หนึ่งภาพต้นฉบับ -> หนึ่ง crop เท่านั้น
+    output_name = crop_name_for(image_path)
+    output_path = output_folder / output_name
+
+    success = cv2.imwrite(
+        str(output_path),
+        cropped,
+        [int(cv2.IMWRITE_JPEG_QUALITY), 95],
+    )
+
+    if not success:
+        log(f"บันทึก crop ไม่สำเร็จ: {output_path}")
+        return []
+
+    log(
+        f"สร้าง crop: {image_path.name} -> "
+        f"{output_name} (conf={best_confidence:.3f})"
+    )
+    return [output_path]
 
 
 # =========================================================
 # PREPARE CROPS
 # =========================================================
 
-def prepare_crops(classes: list[str]) -> dict[str, list[Path]]:
+def prepare_crops(
+    classes: list[str],
+    rebuild: bool = False,
+) -> dict[str, list[Path]]:
     """
-    สร้าง crop แยกตามรหัสสินค้า
+    สร้าง crop แยกตามรหัสสินค้า แบบ incremental
+    - ภาพที่มี crop อยู่แล้วจะข้าม (ใช้ crop เดิม)
+    - ให้ Model 1 ทำเฉพาะภาพใหม่
+    - ลบ crop ของภาพ/สินค้าที่ไม่มีต้นฉบับแล้ว
+    - rebuild=True: ลบ crop ทั้งหมดแล้วทำใหม่
+      (ใช้เมื่อแก้โค้ด crop หรือเปลี่ยน Model 1)
 
     คืนค่า:
         {
             "รหัสสินค้า": [crop_path_1, crop_path_2, ...]
         }
     """
-    clean_directory(CROPS_ROOT)
+    if rebuild:
+        clean_directory(CROPS_ROOT)
+    else:
+        CROPS_ROOT.mkdir(parents=True, exist_ok=True)
 
-    model1 = YOLO(str(MODEL1_PATH))
-    log(f"โหลด Model 1 สำเร็จ: {MODEL1_PATH}")
-    log(f"Model 1 classes: {model1.names}")
+    model1: YOLO | None = None  # โหลดเมื่อมีภาพใหม่จริง ๆ เท่านั้น
 
     crops_by_class: dict[str, list[Path]] = defaultdict(list)
 
-    total_source_images = 0
-    total_crops = 0
+    new_crops = 0
+    reused_crops = 0
+    failed_images = 0
 
     for product_code in classes:
         source_folder = DATASET_ROOT / product_code
@@ -477,19 +553,23 @@ def prepare_crops(classes: list[str]) -> dict[str, list[Path]]:
         images = list_images(source_folder)
 
         if not images:
-            log(
-                f"คำเตือน: {product_code} ไม่มีภาพใน "
-                f"{source_folder}"
-            )
-            continue
+            log(f"คำเตือน: {product_code} ไม่มีภาพใน {source_folder}")
 
-        log(
-            f"กำลังประมวลผล {product_code}: "
-            f"{len(images)} ภาพ"
-        )
+        expected_names: set[str] = set()
 
         for image_path in images:
-            total_source_images += 1
+            crop_path = output_folder / crop_name_for(image_path)
+            expected_names.add(crop_path.name)
+
+            if crop_path.exists():
+                crops_by_class[product_code].append(crop_path)
+                reused_crops += 1
+                continue
+
+            if model1 is None:
+                model1 = YOLO(str(MODEL1_PATH))
+                log(f"โหลด Model 1 สำเร็จ: {MODEL1_PATH}")
+                log(f"Model 1 classes: {model1.names}")
 
             generated = detect_and_crop(
                 model=model1,
@@ -500,13 +580,23 @@ def prepare_crops(classes: list[str]) -> dict[str, list[Path]]:
 
             if generated:
                 crops_by_class[product_code].extend(generated)
+                new_crops += len(generated)
+            else:
+                failed_images += 1
 
-            total_crops += len(generated)
+        # ลบ crop ที่ไม่มีภาพต้นฉบับแล้ว
+        for old_crop in output_folder.glob("*.jpg"):
+            if old_crop.name not in expected_names:
+                old_crop.unlink(missing_ok=True)
+
+    # ลบโฟลเดอร์ crop ของสินค้าที่ไม่มีแล้ว
+    for folder in CROPS_ROOT.iterdir():
+        if folder.is_dir() and folder.name not in classes:
+            shutil.rmtree(folder, ignore_errors=True)
 
     log(
-        f"เตรียม Crop เสร็จ: "
-        f"{total_source_images} ภาพต้นฉบับ, "
-        f"{total_crops} crop"
+        f"เตรียม Crop เสร็จ: ใช้ของเดิม {reused_crops}, "
+        f"สร้างใหม่ {new_crops}, ครอปไม่สำเร็จ {failed_images}"
     )
 
     return dict(crops_by_class)
@@ -726,6 +816,13 @@ def parse_args() -> argparse.Namespace:
         help="Train จาก dataset ที่สร้างไว้แล้ว",
     )
 
+    parser.add_argument(
+        "--rebuild-crops",
+        action="store_true",
+        help="ลบ crop เดิมทั้งหมดแล้วสร้างใหม่ "
+        "(ใช้หลังแก้โค้ด crop หรือเปลี่ยน Model 1)",
+    )
+
     return parser.parse_args()
 
 
@@ -744,7 +841,7 @@ def main() -> None:
         train_model2()
         return
 
-    # ทุกครั้งที่เตรียม Dataset ให้ดึงข้อมูลล่าสุดจาก SQL ก่อน
+    # ทุกครั้งที่เตรียม Dataset ให้ดึงรูปใหม่จาก SQL ก่อน (ข้ามรูปที่มีแล้ว)
     sync_dataset_from_sql()
 
     classes = list_product_classes()
@@ -752,7 +849,7 @@ def main() -> None:
     log(f"พบทั้งหมด {len(classes)} class")
     log(f"Classes: {classes}")
 
-    crops_by_class = prepare_crops(classes)
+    crops_by_class = prepare_crops(classes, rebuild=args.rebuild_crops)
     build_yolo_dataset(classes, crops_by_class)
 
     if args.prepare_only:

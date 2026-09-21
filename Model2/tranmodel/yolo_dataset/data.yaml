@@ -1,0 +1,13 @@
+path: C:/WorkandProject/GitHub/Project_CVPOS/Model2/tranmodel/yolo_dataset
+train: images/train
+val: images/val
+test: images/test
+
+nc: 6
+names:
+  0: "SN0001"
+  1: "SN0002"
+  2: "SN0003"
+  3: "SN0004"
+  4: "SN0005"
+  5: "SN0006"
