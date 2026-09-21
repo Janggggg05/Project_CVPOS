@@ -1,9 +1,91 @@
 from datetime import datetime
+from io import BytesIO
+
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
-    QDialog, QVBoxLayout, QLabel, QLineEdit, QPushButton, QMessageBox
+    QDialog, QVBoxLayout, QLabel, QPushButton, QMessageBox
 )
+
+
+# =========================================================
+# ตั้งค่าพร้อมเพย์ร้านค้า
+# =========================================================
+# ใส่เบอร์โทรศัพท์ที่ผูกพร้อมเพย์ไว้ (10 หลัก ขึ้นต้นด้วย 0)
+# หรือเลขบัตรประชาชน/เลขผู้เสียภาษี (13 หลัก) ของร้าน
+#
+# ตัวอย่าง: "0812345678" หรือ "1234567890123"
+#
+# *** ต้องเปลี่ยนเป็นเบอร์/เลขจริงของร้านก่อนใช้งานจริง ***
+PROMPTPAY_ID = "0983694792"
+
+
+def _format_promptpay_target(promptpay_id: str) -> tuple[str, str]:
+    """แปลง PROMPTPAY_ID เป็น (tag, value) สำหรับใส่ใน Merchant Account
+    Information (tag 29) ตามมาตรฐาน EMV QR ของพร้อมเพย์:
+
+    - เบอร์โทร 10 หลัก ขึ้นต้นด้วย 0 -> tag 01, แปลงเป็นรูปแบบ
+      0066XXXXXXXXX (ตัด 0 นำหน้าออก แล้วใส่รหัสประเทศไทย 66 แทน)
+    - เลขบัตรประชาชน/เลขผู้เสียภาษี 13 หลัก -> tag 02
+    """
+    digits = "".join(ch for ch in promptpay_id if ch.isdigit())
+
+    if len(digits) == 10 and digits.startswith("0"):
+        return "01", "0066" + digits[1:]
+
+    if len(digits) == 13:
+        return "02", digits
+
+    raise ValueError(
+        "PROMPTPAY_ID ต้องเป็นเบอร์โทร 10 หลัก (ขึ้นต้นด้วย 0) "
+        "หรือเลขบัตรประชาชน/เลขผู้เสียภาษี 13 หลัก"
+    )
+
+
+def _tlv(tag: str, value: str) -> str:
+    """สร้างช่องข้อมูลแบบ Tag-Length-Value ตามสเปก EMV QR"""
+    return f"{tag}{len(value):02d}{value}"
+
+
+def _crc16_ccitt(data: str) -> str:
+    """คำนวณ CRC-16/CCITT-FALSE (ใช้ปิดท้าย payload ของ EMV QR เสมอ)"""
+    crc = 0xFFFF
+    for char in data:
+        crc ^= ord(char) << 8
+        for _ in range(8):
+            if crc & 0x8000:
+                crc = (crc << 1) ^ 0x1021
+            else:
+                crc <<= 1
+            crc &= 0xFFFF
+    return f"{crc:04X}"
+
+
+def generate_promptpay_payload(promptpay_id: str, amount: float | None = None) -> str:
+    """สร้างข้อความ payload สำหรับ QR พร้อมเพย์ (มาตรฐาน EMV QR Code)
+    ที่แอปธนาคารทุกเจ้าสแกนจ่ายได้จริง ระบุ amount เพื่อให้ QR ล็อกยอด
+    เงินไว้ตายตัว (ลูกค้าแก้จำนวนเงินเองไม่ได้)"""
+    tag, target = _format_promptpay_target(promptpay_id)
+
+    merchant_info = _tlv("00", "A000000677010111") + _tlv(tag, target)
+
+    payload = (
+        _tlv("00", "01")  # Payload Format Indicator
+        + _tlv("01", "12" if amount else "11")  # Point of Initiation Method
+        + _tlv("29", merchant_info)  # Merchant Account Info (พร้อมเพย์)
+        + _tlv("53", "764")  # Transaction Currency = THB
+    )
+
+    if amount:
+        payload += _tlv("54", f"{amount:.2f}")  # Transaction Amount
+
+    payload += _tlv("58", "TH")  # Country Code
+
+    payload += "6304"  # CRC tag + length (คำนวณทับด้านล่าง)
+    payload += _crc16_ccitt(payload)
+
+    return payload
+
 
 class PaymentMixin:
     """
@@ -16,92 +98,43 @@ class PaymentMixin:
             QMessageBox.warning(self, "แจ้งเตือน", "ยอดที่ต้องชำระต้องมากกว่า 0 บาท")
             return None
 
-        # 2-3. แสดงคำแนะนำ + ให้ลูกค้าใส่เงินในกล่อง
-        received, ok = self._ask_cash_received(amount_due)
-        if not ok:
+        # 2. แสดงยอดที่ต้องชำระ + ปุ่ม "ตกลง" ปุ่มเดียว (ไม่ต้องพิมพ์จำนวน
+        # เงินที่รับมา/ไม่คำนวณเงินทอน พนักงานรับเงินสดแล้วกดตกลงยืนยันได้เลย)
+        confirmed = self._show_cash_confirm_popup(amount_due)
+        if not confirmed:
             return None  # ลูกค้า/พนักงานกดยกเลิก
 
-        if received < amount_due:
-            QMessageBox.warning(
-                self, "เงินไม่พอ",
-                f"ยอดที่ใส่มา ({received:.2f} ฿) น้อยกว่ายอดที่ต้องชำระ ({amount_due:.2f} ฿)"
-            )
-            return None
+        # 3. บันทึกว่า CASH / PAID
+        return self._save_payment_record("CASH", amount_due)
 
-        change = received - amount_due
-
-        # 4. กดยืนยัน -> เด้ง popup แสดงวิธีใช้งาน/สรุปเงินทอน + ปุ่มยืนยัน
-        confirmed = self._show_cash_confirm_popup(amount_due, received, change)
-        if not confirmed:
-            return None
-
-        # 5. บันทึกว่า CASH / PAID
-        return self._save_payment_record("CASH", amount_due, extra={
-            "received": received,
-            "change": change,
-        })
-
-    def _ask_cash_received(self, amount_due: float):
-        """กล่องกรอกจำนวนเงินที่ลูกค้าใส่ พร้อมคำแนะนำด้านบน"""
+    def _show_cash_confirm_popup(self, amount_due: float) -> bool:
+        """Popup ยืนยันรับเงินสด แสดงแค่ยอดที่ต้องชำระ + ปุ่ม "ตกลง" เดียว"""
         dialog = QDialog(self)
         dialog.setWindowTitle("รับเงินสด")
         dialog.setMinimumWidth(320)
         layout = QVBoxLayout(dialog)
 
-        hint = QLabel(
-            f"ยอดที่ต้องชำระ: {amount_due:.2f} ฿\n"
-            "กรุณาใส่จำนวนเงินที่ลูกค้าจ่ายมา แล้วกดตกลง"
-        )
-        hint.setWordWrap(True)
-        layout.addWidget(hint)
-
-        amount_input = QLineEdit()
-        amount_input.setPlaceholderText("เช่น 500")
-        layout.addWidget(amount_input)
+        label = QLabel(f"ยอดที่ต้องชำระ: {amount_due:.2f} ฿")
+        label.setAlignment(Qt.AlignCenter)
+        layout.addWidget(label)
 
         confirm_btn = QPushButton("ตกลง")
         confirm_btn.setStyleSheet(
             "QPushButton { background-color: #2e7d32; color: white; "
-            "border-radius: 6px; padding: 8px; font-weight: bold; }"
+            "border-radius: 6px; padding: 10px; font-weight: bold; font-size: 15px; }"
         )
         layout.addWidget(confirm_btn)
 
-        result = {"ok": False, "value": 0.0}
+        result = {"ok": False}
 
         def on_confirm():
-            try:
-                value = float(amount_input.text())
-                if value < 0:
-                    raise ValueError
-                result["value"] = value
-                result["ok"] = True
-                dialog.accept()
-            except ValueError:
-                QMessageBox.warning(dialog, "ผิดพลาด", "กรุณาใส่ตัวเลขที่ถูกต้อง")
+            result["ok"] = True
+            dialog.accept()
 
         confirm_btn.clicked.connect(on_confirm)
-        amount_input.returnPressed.connect(on_confirm)  # กด Enter แล้วยืนยันได้เลย
 
         dialog.exec()
-        return result["value"], result["ok"]
-
-    def _show_cash_confirm_popup(self, amount_due: float, received: float, change: float) -> bool:
-        """Popup สรุป + วิธีใช้งาน + ปุ่มยืนยันสุดท้าย"""
-        msg = QMessageBox(self)
-        msg.setWindowTitle("ยืนยันการรับเงิน")
-        msg.setIcon(QMessageBox.Information)
-        msg.setText(
-            f"ยอดที่ต้องชำระ:  {amount_due:.2f} ฿\n"
-            f"รับเงินมา:         {received:.2f} ฿\n"
-            f"เงินทอน:           {change:.2f} ฿\n\n"
-            "วิธีใช้งาน: นับเงินทอนให้ลูกค้าก่อน แล้วกด \"ยืนยัน\" "
-            "เพื่อบันทึกรายการนี้เป็นชำระด้วยเงินสด"
-        )
-        msg.setStandardButtons(QMessageBox.Ok | QMessageBox.Cancel)
-        msg.button(QMessageBox.Ok).setText("ยืนยัน")
-        msg.button(QMessageBox.Cancel).setText("ยกเลิก")
-        msg.setDefaultButton(QMessageBox.Ok)
-        return msg.exec() == QMessageBox.Ok
+        return result["ok"]
 
     def PromptPayQR(self, amount_due: float):
         if amount_due <= 0:
@@ -117,7 +150,8 @@ class PaymentMixin:
         # 2. แสดง QR + 3. รอการชำระ (dialog ค้างไว้จนกว่าจะตรวจสถานะผ่าน/ยกเลิก)
         dialog = self._build_qr_dialog(qr_pixmap, amount_due)
 
-        # 4. ตรวจสถานะ (ตอนนี้ mock ด้วยปุ่มกดยืนยันเอง)
+        # 4. ไม่มีระบบตรวจสอบการชำระเงินจริง (ยังไม่ผูกเกตเวย์) ใช้ปุ่มกด
+        # ยืนยันเองว่าลูกค้าจ่ายแล้ว หลังตรวจสลิป/แอปธนาคารด้วยตา
         paid = self._wait_for_payment(dialog)
         dialog.close()
 
@@ -127,18 +161,41 @@ class PaymentMixin:
         # 5. บันทึกว่า QR / PAID
         return self._save_payment_record("QR", amount_due)
 
-    def _generate_qr(self, amount_due: float) -> QPixmap:
-        """
-        TODO (รอ backend): แทนที่ด้วยการสร้าง QR พร้อมเพย์จริง เช่น
-            - ใช้ library เช่น promptpay-qrcode ผูกกับเลขบัญชี/พร้อมเพย์ ID
-              ของร้าน (เจ้าของร้านจะกรอกไว้ฝั่งหลังบ้าน)
-            - แปลงข้อมูลเป็น QR payload -> render เป็นภาพ -> คืนเป็น QPixmap
+    def _generate_qr(self, amount_due: float) -> QPixmap | None:
+        """สร้าง QR พร้อมเพย์จริงตามยอดที่ต้องชำระ (มาตรฐาน EMV QR Code)
+        ใช้ไลบรารี qrcode เรนเดอร์ payload เป็นรูปภาพ ต้องติดตั้งก่อน:
 
-        ตอนนี้: คืน placeholder สีขาวเปล่าไปก่อน เพื่อให้ flow ทั้งหมดรันได้
+            pip install "qrcode[pil]"
+
+        ต้องตั้งค่า PROMPTPAY_ID ด้านบนของไฟล์นี้เป็นเบอร์/เลขจริงของร้าน
+        ก่อนใช้งาน ไม่งั้น QR จะสแกนได้แต่โอนผิดบัญชี
         """
-        placeholder = QPixmap(280, 280)
-        placeholder.fill(Qt.white)
-        return placeholder
+        try:
+            import qrcode
+        except ImportError:
+            QMessageBox.warning(
+                self, "ขาดไลบรารี",
+                "ยังไม่ได้ติดตั้งไลบรารี qrcode สำหรับสร้าง QR พร้อมเพย์\n"
+                "กรุณารันคำสั่ง: pip install \"qrcode[pil]\""
+            )
+            return None
+
+        try:
+            payload = generate_promptpay_payload(PROMPTPAY_ID, amount_due)
+        except ValueError as error:
+            QMessageBox.warning(self, "ตั้งค่าพร้อมเพย์ไม่ถูกต้อง", str(error))
+            return None
+
+        qr_image = qrcode.make(payload, box_size=8, border=2)
+
+        buffer = BytesIO()
+        qr_image.save(buffer, format="PNG")
+
+        pixmap = QPixmap()
+        if not pixmap.loadFromData(buffer.getvalue()):
+            return None
+
+        return pixmap
 
     def _build_qr_dialog(self, qr_pixmap: QPixmap, amount_due: float) -> QDialog:
         dialog = QDialog(self)
@@ -165,7 +222,7 @@ class PaymentMixin:
 
         cancel_btn = QPushButton("ยกเลิก")
         layout.addWidget(cancel_btn)
-        
+
         dialog.confirm_btn = confirm_btn
         dialog.cancel_btn = cancel_btn
         dialog.status_label = status_label
@@ -175,12 +232,8 @@ class PaymentMixin:
 
     def _wait_for_payment(self, dialog: QDialog) -> bool:
         """
-        ตอนนี้: รอพนักงาน/ลูกค้ากดปุ่มยืนยันเอง (mock)
-
-        TODO (รอ backend): เปลี่ยนมาเช็คสถานะจริงแทน เช่น
-            - ตั้ง QTimer ยิง request ไปที่ backend ทุก 2-3 วินาที (polling)
-            - หรือรับ webhook จากเกตเวย์แล้วอัปเดต dialog.status_label
-              เป็น "ชำระเงินสำเร็จ" อัตโนมัติ โดยไม่ต้องมีปุ่มกดเอง
+        ไม่มีระบบตรวจสอบสถานะการชำระเงินอัตโนมัติ (ยังไม่ผูกเกตเวย์จริง)
+        พนักงานตรวจสลิป/แอปธนาคารด้วยตาแล้วกดปุ่ม "ยืนยันว่าจ่ายแล้ว" เอง
         """
         result = {"paid": False}
 
@@ -199,8 +252,10 @@ class PaymentMixin:
 
     def _save_payment_record(self, method: str, amount: float, extra: dict | None = None) -> dict:
         """
-        TODO (รอ backend): แทนที่ print ด้านล่างด้วยการ INSERT ลงฐานข้อมูลจริง
-        (ตาราง payments: method, amount, status, timestamp, ...)
+        หมายเหตุ: การขายจริง (sales / sale_items + ตัดสต๊อกหน้าร้าน) ถูก
+        บันทึกแยกไว้ที่ POS_Sales.save_sale_to_db() ซึ่งเรียกจาก
+        POS_Storefront.payment() หลังจากฟังก์ชันนี้คืนค่าสำเร็จ ฟังก์ชันนี้
+        เป็นแค่บันทึก/คืนผลของ "การชำระเงิน" ช่องทางนี้เท่านั้น
         """
         record = {
             "method": method,       # "CASH" หรือ "QR"
@@ -211,5 +266,5 @@ class PaymentMixin:
         if extra:
             record.update(extra)
 
-        print(f"[PAYMENT SAVED] {record}")  # placeholder แทนการเขียนลง DB จริง
+        print(f"[PAYMENT SAVED] {record}")
         return record

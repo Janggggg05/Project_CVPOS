@@ -16,6 +16,7 @@ from PySide6.QtGui import QFont, QIcon
 from PySide6.QtCore import Qt, QSize, QProcess
 from POS_Camera import Camera
 from POS_UI import Ui_MainWindow
+from POS_Sales import Model2Classifier, SalesCartWidget, SalesSummaryWidget
 import os
 
 class MainWindow(QMainWindow, Ui_MainWindow):
@@ -31,6 +32,70 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         self.settings_button.setMinimumHeight(45)
         self.settings_button.clicked.connect(self.open_settings)
         self.statusbar.addPermanentWidget(self.settings_button)
+
+        self.setup_sales_cart()
+
+    def setup_sales_cart(self):
+        """
+        แทนที่ listWidget เดิม (รายการสินค้าฝั่งซ้าย หน้าแรก) ด้วยตาราง
+        ตะกร้าสินค้าจาก POS_Sales.py ที่มีรูปภาพหลักสินค้า + ช่องจำนวน
+        แก้เองได้ และแทนที่ listWidget_2 เดิม (หน้าตรวจสอบรายการสินค้า
+        ก่อนชำระเงิน) ด้วยตารางสรุปแบบมีรูปภาพเหมือนกันแต่แก้ไขไม่ได้
+        (SalesSummaryWidget) โดยเสียบเข้าตำแหน่งเดิมใน layout ทั้งคู่
+        เพื่อไม่ต้องแก้ POS_UI.py (ไฟล์ที่ auto-generate จาก Qt Designer)
+
+        Model2Classifier โหลดโมเดลแบบ lazy เอง ถ้ายังไม่เคยเทรน/เลือก
+        โมเดลจากหน้าตั้งค่า (⚙) การกดถ่ายภาพจะไม่ crash แค่จำแนกสินค้า
+        ไม่ได้จนกว่าจะไปตั้งค่าให้เรียบร้อยก่อน
+        """
+        self.model2_classifier = Model2Classifier()
+
+        self.cart_table = SalesCartWidget(self.model2_classifier)
+        self.cart_table.cartChanged.connect(self.on_cart_changed)
+
+        layout = self.listWidget.parentWidget().layout()
+        index = layout.indexOf(self.listWidget)
+        self.listWidget.hide()
+        layout.insertWidget(index, self.cart_table)
+
+        # หน้าตรวจสอบรายการสินค้า (page_2) — ตารางสรุปแบบมีรูปแต่แก้ไม่ได้
+        self.sales_summary_table = SalesSummaryWidget()
+
+        layout2 = self.listWidget_2.parentWidget().layout()
+        index2 = layout2.indexOf(self.listWidget_2)
+        self.listWidget_2.hide()
+        layout2.insertWidget(index2, self.sales_summary_table)
+
+        self.pushButton.clicked.connect(self.on_confirm_capture)
+        self.pushButton_2.clicked.connect(self.camera_system.retake)
+        self.pushButton_4.clicked.connect(self.cart_table.remove_selected_rows)
+
+    def on_confirm_capture(self):
+        """ปุ่ม 'กดยืนยันเพื่อถ่ายภาพสินค้า': ค้างภาพ + ให้ Model 1 หา
+        Object ในเฟรม แล้วส่งแต่ละ Object ให้ Model 2 จำแนกรหัสสินค้า
+        ก่อนเพิ่มเข้าตะกร้า"""
+        frame = self.camera_system.capture_image()
+
+        if frame is None:
+            return
+
+        added = self.cart_table.add_from_capture(
+            frame, self.camera_system.last_objects
+        )
+
+        if added == 0 and not self.model2_classifier.is_ready:
+            self.statusbar.showMessage(
+                "ยังไม่พบโมเดลที่ใช้งาน (Model 2) "
+                "กรุณาไปที่หน้าตั้งค่า (⚙) เพื่อเทรน/เลือกเวอร์ชันโมเดลก่อน",
+                5000,
+            )
+        elif added == 0:
+            self.statusbar.showMessage(
+                "จำแนกสินค้าในภาพไม่ได้ ลองถ่ายใหม่อีกครั้ง", 5000
+            )
+
+    def on_cart_changed(self):
+        self.label_1.setText(f"รายการสินค้า ({self.cart_table.rowCount()})")
 
     def open_settings(self):
         """หน้าจัดการข้อมูลสินค้า, Crop, Train และเลือกเวอร์ชันโมเดล"""
@@ -91,12 +156,21 @@ class MainWindow(QMainWindow, Ui_MainWindow):
             sync_btn.setEnabled(True); crop_btn.setEnabled(code == 0 and phase['name'] == 'sync')
             train_btn.setEnabled(code == 0 and phase['name'] == 'crop')
             if code == 0 and phase['name'] == 'train':
-                save_btn.setEnabled(True); refresh_versions()
+                refresh_versions()
         def refresh_versions():
             version_list.clear()
+            save_btn.setEnabled(False)
             runs = Path(path_edit.text().strip()) / 'tranmodel' / 'runs'
             for weight in sorted(runs.rglob('weights/best.pt')):
                 version_list.addItem(str(weight))
+        def on_version_selected():
+            # เปิดปุ่ม "บันทึกและเริ่มใช้งาน" ตามว่ามีการเลือกเวอร์ชันใน
+            # ลิสต์อยู่หรือไม่ ไม่ใช่ตามว่าเพิ่งเทรนเสร็จในรอบนี้หรือยัง
+            # (เดิมปุ่มจะเปิดเฉพาะตอนเทรนเสร็จในหน้าต่างเดียวกันเท่านั้น
+            # ทำให้เลือกเวอร์ชันเก่าที่มีอยู่แล้ว หรือเปิดหน้าต่างใหม่มา
+            # แล้วกดบันทึกไม่ได้เลย)
+            save_btn.setEnabled(version_list.currentItem() is not None)
+        version_list.itemSelectionChanged.connect(on_version_selected)
         def start(script, args, name):
             if process.state() != QProcess.NotRunning: return
             phase['name'] = name; phase['ok'] = False; progress.setValue(0)
@@ -122,6 +196,9 @@ class MainWindow(QMainWindow, Ui_MainWindow):
             shutil.copy2(selected, active)
             (active.parent / 'active_version.txt').write_text(str(selected), encoding='utf-8')
             status.append(f'บันทึกโมเดลที่ใช้งาน: {active} ✅')
+            # โหลด Model 2 ใหม่ทันที ไม่ต้องปิดโปรแกรมแล้วเปิดใหม่ถึงจะใช้
+            # เวอร์ชันล่าสุดที่เพิ่งบันทึกได้
+            self.model2_classifier.reload()
         choose_btn.clicked.connect(choose_folder); sync_btn.clicked.connect(sync); crop_btn.clicked.connect(crop)
         train_btn.clicked.connect(train); save_btn.clicked.connect(save); close_btn.clicked.connect(dialog.close)
         process.readyReadStandardOutput.connect(append_output)

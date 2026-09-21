@@ -50,6 +50,16 @@ SQL_DATASET/
 - ชื่อโฟลเดอร์สินค้า = class name / รหัสสินค้า
 - Model 1 ต้องเป็นโมเดล OBB ที่ Ultralytics โหลดได้
 - ก่อนนำไปใช้จริง ควรตรวจสอบภาพใน TRANMODEL_ROOT/crops
+
+หมายเหตุเรื่อง Windows + multiprocessing:
+- ตอน Train ถ้าใช้ workers > 0 (ค่า default ของ Ultralytics DataLoader)
+  Windows จะ spawn process ใหม่แล้ว re-import สคริปต์ __main__ (เช่น
+  Train_Model2.py) ซ้ำในแต่ละ worker ถ้าเครื่องมี RAM/paging file จำกัด
+  ตอน re-import psutil ในนั้นอาจ error "DLL load failed ... paging file
+  is too small" ได้ จึงตั้ง WORKERS = 0 ไว้เป็นค่า default เพื่อไม่ให้เกิด
+  multiprocessing worker เลย (dataset เล็ก ไม่ค่อยกระทบความเร็ว) ถ้าจะ
+  เปิดใช้ workers เพิ่มความเร็ว ต้องไปขยาย virtual memory (paging file)
+  ของ Windows ก่อน
 """
 
 from __future__ import annotations
@@ -92,7 +102,7 @@ BASE_DIR = Path(__file__).resolve().parent
 # เดียวกันนั้นด้วย แต่ยังคงอ้างอิงผ่าน PROJECT_ROOT ให้ชัดเจน)
 MODEL1_PATH = PROJECT_ROOT / "POS" / "Model1_OBB.pt"
 
-MODEL2_BASE_MODEL = "yolo12s.pt"
+MODEL2_BASE_MODEL = "yolov8s.pt"
 
 # Dataset จะถูกสร้างอัตโนมัติจากข้อมูลใน TiDB Cloud (เก็บถาวร อัพเดทแบบ incremental)
 DATASET_ROOT = BASE_DIR / "SQL_DATASET"
@@ -132,6 +142,11 @@ EPOCHS = 100
 BATCH = 16
 PATIENCE = 20
 DEVICE = _default_device()
+
+# 0 = ไม่ใช้ multiprocessing worker โหลดข้อมูล (ปลอดภัยกับ Windows ที่
+# paging file เล็ก ดู หมายเหตุด้านบนไฟล์). ถ้าเครื่องมี RAM/paging file
+# เยอะพอและอยากได้ความเร็วเพิ่ม ปรับเป็น 2-4 ได้
+WORKERS = 0
 
 TRAIN_RATIO = 0.70
 VAL_RATIO = 0.20
@@ -949,6 +964,7 @@ def train_model2(on_epoch_end=None, run_name: str | None = None) -> None:
         batch=BATCH,
         patience=PATIENCE,
         device=DEVICE,
+        workers=WORKERS,
         project=str(TRANMODEL_ROOT / "runs"),
         name=run_name or "model2",
         exist_ok=run_name is None,

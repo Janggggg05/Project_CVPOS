@@ -21,14 +21,31 @@ from POS_Model1 import model
 
 EXTENSIONS = {'.jpg', '.jpeg', '.png', '.webp', '.bmp'}
 
+# เผื่อขอบรอบกรอบตรวจจับของ Model 1 (พิกเซล) เพราะรูปที่ดึงมาจาก SQL
+# เป็นการครอปอัตโนมัติล้วน ๆ (ไม่มีคนคัด/แก้ครอปเอง) กรอบที่ Model 1 ให้มา
+# บางทีตัดโลโก้/ขอบซองพอดีเป๊ะเกินไป การเผื่อขอบไว้เล็กน้อยช่วยให้ Model 2
+# เห็นบริบทรอบวัตถุมากขึ้น ลด false crop ที่ตัดข้อมูลสำคัญทิ้ง
+CROP_PADDING = 10
+
 def log(msg):
     print(f'[Crop_Model2] {msg}', flush=True)
 
-def crop_one(image, polygon):
+def crop_one(image, polygon, padding=CROP_PADDING):
     points = polygon.reshape((-1, 1, 2)).astype('int32')
     x, y, w, h = cv2.boundingRect(points)
     x2, y2 = x + w, y + h
-    x, y = max(0, x), max(0, y)
+
+    x -= padding
+    y -= padding
+    x2 += padding
+    y2 += padding
+
+    height, width = image.shape[:2]
+    x = max(0, x)
+    y = max(0, y)
+    x2 = min(width, x2)
+    y2 = min(height, y2)
+
     return image[y:y2, x:x2]
 
 def main():
