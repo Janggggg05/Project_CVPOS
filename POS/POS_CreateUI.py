@@ -1,14 +1,19 @@
 import sys
+import shutil
+import re
+from pathlib import Path
 from PySide6.QtWidgets import (
+    QPushButton, QDialog, QLabel, QFileDialog, QLineEdit, QProgressBar, QTextEdit,
     QApplication,
     QMainWindow,
     QListWidgetItem,
+    QListWidget,
     QVBoxLayout,
     QHBoxLayout,
     QSizePolicy
 )
 from PySide6.QtGui import QFont, QIcon
-from PySide6.QtCore import Qt ,QSize
+from PySide6.QtCore import Qt, QSize, QProcess
 from POS_Camera import Camera
 from POS_UI import Ui_MainWindow
 import os
@@ -19,9 +24,109 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         super().__init__()
         self.setupUi(self)
         self.finish_UI()
-        
+
         self.camera_system = Camera(self.camera)
         self.camera_system.start_camera()
+        self.settings_button = QPushButton("⚙ ตั้งค่า / อัปเดต Dataset")
+        self.settings_button.setMinimumHeight(45)
+        self.settings_button.clicked.connect(self.open_settings)
+        self.statusbar.addPermanentWidget(self.settings_button)
+
+    def open_settings(self):
+        """หน้าจัดการข้อมูลสินค้า, Crop, Train และเลือกเวอร์ชันโมเดล"""
+        dialog = QDialog(self)
+        dialog.setWindowTitle("ตั้งค่า Model 2")
+        dialog.resize(820, 650)
+        layout = QVBoxLayout(dialog)
+        # ค่าเริ่มต้นคือโฟลเดอร์ POS/ นี้เอง (ที่ Update_Model2.py,
+        # Crop_Model2.py, Train_Model2.py ทั้งหมดถูกย้ายมาอยู่ด้วยกัน)
+        # แทนที่จะเป็น path ส่วนตัวของเครื่องใดเครื่องหนึ่ง เพื่อให้ย้าย
+        # โปรเจกต์ไปเครื่องอื่นแล้วยังใช้ได้ทันทีโดยไม่ต้องแก้ path เอง
+        model2_dir = str(Path(__file__).resolve().parent)
+        info = QLabel(
+            "1) ดึงข้อมูลจากคลังสินค้า → 2) ครอปด้วย Model 1 → "
+            "3) Train Local → 4) เลือกเวอร์ชันแล้วบันทึกใช้งาน"
+        )
+        layout.addWidget(info)
+        path_row = QHBoxLayout()
+        path_edit = QLineEdit(model2_dir)
+        choose_btn = QPushButton("เลือกแฟ้ม")
+        path_row.addWidget(path_edit, 1)
+        path_row.addWidget(choose_btn)
+        layout.addLayout(path_row)
+        product_list = QListWidget()
+        product_list.setMinimumHeight(100)
+        layout.addWidget(QLabel("สินค้าที่มีข้อมูลอัปเดตเข้ามา"))
+        layout.addWidget(product_list)
+        status = QTextEdit(); status.setReadOnly(True); layout.addWidget(status, 1)
+        progress_label = QLabel("สถานะ: ยังไม่ได้เริ่ม")
+        progress = QProgressBar(); progress.setRange(0, 100); progress.setValue(0)
+        layout.addWidget(progress_label); layout.addWidget(progress)
+        version_list = QListWidget(); layout.addWidget(QLabel("เวอร์ชันโมเดลที่มี")); layout.addWidget(version_list)
+        buttons = QHBoxLayout()
+        sync_btn = QPushButton("ดึงข้อมูลจากคลังสินค้า")
+        crop_btn = QPushButton("ครอปภาพ"); crop_btn.setEnabled(False)
+        train_btn = QPushButton("เริ่มเทรน"); train_btn.setEnabled(False)
+        save_btn = QPushButton("บันทึกและเริ่มใช้งาน"); save_btn.setEnabled(False)
+        close_btn = QPushButton("ปิด")
+        for btn in (sync_btn, crop_btn, train_btn, save_btn, close_btn): buttons.addWidget(btn)
+        layout.addLayout(buttons)
+        process = QProcess(dialog); process.setProcessChannelMode(QProcess.MergedChannels)
+        phase = {'name': '', 'ok': False}
+        def append_output():
+            text = bytes(process.readAllStandardOutput()).decode('utf-8', errors='replace')
+            if text:
+                status.append(text.rstrip())
+                for match in re.finditer(r'\[PROGRESS\]\s+(\d+)\/(\d+)', text):
+                    current, total = int(match.group(1)), int(match.group(2))
+                    if total:
+                        progress.setValue(min(100, int(current * 100 / total)))
+                        progress_label.setText(f'สถานะ: {current}/{total}')
+                for line in text.splitlines():
+                    if line.startswith('[PRODUCT]'):
+                        product_list.addItem(line.replace('[PRODUCT]', '').strip())
+        def finished(code, _status):
+            append_output(); progress.setValue(100 if code == 0 else progress.value())
+            progress_label.setText('สถานะ: เสร็จสิ้น ✅' if code == 0 else f'สถานะ: ล้มเหลว (code={code})')
+            sync_btn.setEnabled(True); crop_btn.setEnabled(code == 0 and phase['name'] == 'sync')
+            train_btn.setEnabled(code == 0 and phase['name'] == 'crop')
+            if code == 0 and phase['name'] == 'train':
+                save_btn.setEnabled(True); refresh_versions()
+        def refresh_versions():
+            version_list.clear()
+            runs = Path(path_edit.text().strip()) / 'tranmodel' / 'runs'
+            for weight in sorted(runs.rglob('weights/best.pt')):
+                version_list.addItem(str(weight))
+        def start(script, args, name):
+            if process.state() != QProcess.NotRunning: return
+            phase['name'] = name; phase['ok'] = False; progress.setValue(0)
+            sync_btn.setEnabled(False); crop_btn.setEnabled(False); train_btn.setEnabled(False)
+            status.append(f'เริ่ม {name}...')
+            process.start(sys.executable, [str(Path(__file__).with_name(script)), *args])
+        def choose_folder():
+            selected = QFileDialog.getExistingDirectory(dialog, 'เลือกโฟลเดอร์ Model2', path_edit.text())
+            if selected: path_edit.setText(selected)
+        def sync():
+            product_list.clear()
+            # --sync-only: ให้ Update_Model2.py ดึงรูปใหม่จาก SQL อย่างเดียว
+            # ไม่ครอป/สร้าง dataset/train ต่อในตัว เพราะขั้นตอนครอปและเทรน
+            # แยกเป็นปุ่มของตัวเองที่เรียก Crop_Model2.py / Train_Model2.py
+            start('Update_Model2.py', ['--output-dir', path_edit.text().strip(), '--sync-only'], 'sync')
+        def crop(): start('Crop_Model2.py', ['--model-dir', path_edit.text().strip()], 'crop')
+        def train(): start('Train_Model2.py', ['--model-dir', path_edit.text().strip()], 'train')
+        def save():
+            item = version_list.currentItem()
+            if not item: status.append('กรุณาเลือกเวอร์ชันโมเดลก่อน'); return
+            selected = Path(item.text()); active = Path(path_edit.text().strip()) / 'models' / 'Model2.pt'
+            active.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(selected, active)
+            (active.parent / 'active_version.txt').write_text(str(selected), encoding='utf-8')
+            status.append(f'บันทึกโมเดลที่ใช้งาน: {active} ✅')
+        choose_btn.clicked.connect(choose_folder); sync_btn.clicked.connect(sync); crop_btn.clicked.connect(crop)
+        train_btn.clicked.connect(train); save_btn.clicked.connect(save); close_btn.clicked.connect(dialog.close)
+        process.readyReadStandardOutput.connect(append_output)
+        process.finished.connect(finished)
+        refresh_versions(); dialog.exec()
 
     def NameBT(self):
         # --- หน้าแรก ---
@@ -55,9 +160,9 @@ class MainWindow(QMainWindow, Ui_MainWindow):
                 item = QListWidgetItem(text)
                 icon_path = os.path.join(self.ICON_DIR, icon_file)
                 item.setIcon(QIcon(icon_path))
-                item.setTextAlignment(Qt.AlignVCenter) 
+                item.setTextAlignment(Qt.AlignVCenter)
                 self.listWidget_3.addItem(item)
-        
+
     def BGcolor(self):
         #สีที่ใช้มีเขียวกับเทา
         green_btn = """
@@ -79,7 +184,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
             }
             QPushButton:hover { background-color: #303030; }
         """
-        
+
         # หน้าแรก
         self.pushButton.setStyleSheet(green_btn)
         self.pushButton_3.setStyleSheet(green_btn)

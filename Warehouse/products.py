@@ -28,6 +28,7 @@ PRODUCT_COLUMNS = [
     "จำนวนวางขายหน้าร้าน",
     "ขายออกไปแล้ว",
     "ราคาขาย",
+    "ยอดขายจริง",
 ]
 
 PLACEHOLDER_IMAGE = "https://via.placeholder.com/80x80.png?text=No+Image"
@@ -183,6 +184,11 @@ def load_products_from_db() -> pd.DataFrame:
 
     ขายออกไปแล้ว:
         คำนวณจาก SUM(sale_items.quantity) ต่อสินค้า
+
+    ยอดขายจริง:
+        คำนวณจาก SUM(sale_items.subtotal) ต่อสินค้า (ราคา ณ เวลาที่ขายจริง
+        ไม่ใช่ ราคาขาย ปัจจุบัน x จำนวนที่ขาย เพื่อให้ตรงกับยอดขายใน
+        หน้ารายงานยอดขาย แม้ว่าราคาสินค้าจะเคยถูกเปลี่ยนไปแล้วก็ตาม)
     """
     _ensure_storefront_table_ready()
 
@@ -201,7 +207,8 @@ def load_products_from_db() -> pd.DataFrame:
                 p.stock_quantity,
                 COALESCE(sp.display_quantity, 0) AS display_quantity,
                 p.image_path,
-                COALESCE(SUM(si.quantity), 0) AS sold_qty
+                COALESCE(SUM(si.quantity), 0) AS sold_qty,
+                COALESCE(SUM(si.subtotal), 0) AS sold_amount
             FROM products p
             LEFT JOIN storefront_products sp
                 ON sp.product_id = p.product_id
@@ -242,6 +249,7 @@ def load_products_from_db() -> pd.DataFrame:
         "จำนวนวางขายหน้าร้าน": raw["display_quantity"].fillna(0).astype(int),
         "ขายออกไปแล้ว": raw["sold_qty"].fillna(0).astype(int),
         "ราคาขาย": raw["price"].fillna(0).astype(float),
+        "ยอดขายจริง": raw["sold_amount"].fillna(0).astype(float),
     })
 
 
@@ -525,12 +533,23 @@ def update_product_db(
                 ),
             )
 
-        # ถ้าเปลี่ยนรหัสสินค้า และสินค้านี้มีอยู่หน้าร้าน
-        # ต้องเปลี่ยน product_id ใน storefront_products ตามด้วย
+        # ถ้าเปลี่ยนรหัสสินค้า ต้องเปลี่ยน product_id ในทุกตารางที่อ้างอิง
+        # รหัสสินค้าเดิมตามไปด้วย ไม่งั้นข้อมูลจะค้างอยู่กับรหัสเก่า
+        # (เคยพลาดจุดนี้: อัปเดต storefront_products แต่ลืม product_images
+        # ทำให้รูปภาพแกลเลอรีเดิมกลายเป็นรูปกำพร้า หาไม่เจอจากรหัสใหม่)
         if new_code != code:
             cursor.execute(
                 """
                 UPDATE storefront_products
+                SET product_id = %s
+                WHERE product_id = %s
+                """,
+                (new_code, code),
+            )
+
+            cursor.execute(
+                """
+                UPDATE product_images
                 SET product_id = %s
                 WHERE product_id = %s
                 """,
@@ -568,7 +587,9 @@ def delete_product_db(code: str):
     """
     ลบสินค้า
 
-    ลบรายการหน้าร้านของสินค้านี้ก่อน แล้วจึงลบสินค้า
+    ลบรายการหน้าร้าน + รูปภาพแกลเลอรีของสินค้านี้ก่อน แล้วจึงลบสินค้า
+    (ลบ product_images ด้วยเสมอ ไม่งั้นรูปเก่าจะค้างในตารางและอาจ
+    โผล่กลับมาแบบผิดที่ผิดทางถ้ามีการสร้างสินค้าใหม่โดยใช้รหัสเดิมซ้ำ)
     """
     conn = get_connection()
     if conn is None:
@@ -580,6 +601,14 @@ def delete_product_db(code: str):
         cursor.execute(
             """
             DELETE FROM storefront_products
+            WHERE product_id = %s
+            """,
+            (code,),
+        )
+
+        cursor.execute(
+            """
+            DELETE FROM product_images
             WHERE product_id = %s
             """,
             (code,),

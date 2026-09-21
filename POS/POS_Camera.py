@@ -25,7 +25,7 @@ class Camera:
             return
 
         # ใช้กล้องตัวเดิมของแก
-        self.cap = cv2.VideoCapture(0)
+        self.cap = cv2.VideoCapture(1)
 
         if not self.cap.isOpened():
             self.camera_label.setText("ไม่สามารถเปิดกล้องได้")

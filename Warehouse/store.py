@@ -668,10 +668,14 @@ def render_storefront_page():
         storefront_df["จำนวนวางขายหน้าร้าน"].sum()
     ) if not storefront_df.empty else 0
 
+    # หมายเหตุ: ใช้ "ยอดขายจริง" (SUM(sale_items.subtotal) จาก
+    # products.load_products_from_db) แทนการคูณ ราคาขาย ปัจจุบัน
+    # กับ ขายออกไปแล้ว เพราะถ้าเคยเปลี่ยนราคาสินค้าไปแล้ว การคูณ
+    # ด้วยราคาปัจจุบันจะให้ยอดที่ไม่ตรงกับยอดขายจริงในหน้า "ยอดขาย"
+    # ซึ่งอ่านจาก sale_items.subtotal (ราคา ณ เวลาขายจริง) โดยตรง
     total_sales = (
-        storefront_df["ราคาขาย"]
-        * storefront_df["ขายออกไปแล้ว"]
-    ).sum() if not storefront_df.empty else 0
+        storefront_df["ยอดขายจริง"].sum()
+    ) if not storefront_df.empty else 0
 
     col1, col2, col3 = st.columns(3)
 
@@ -851,13 +855,11 @@ def render_storefront_page():
             )
 
             # -------------------------------------------------
-            # ยอดขาย
+            # ยอดขาย (ยอดขายจริงจาก sale_items.subtotal
+            # ไม่ใช่ ราคาปัจจุบัน x จำนวนที่ขาย)
             # -------------------------------------------------
 
-            sales_amount = (
-                row["ราคาขาย"]
-                * row["ขายออกไปแล้ว"]
-            )
+            sales_amount = row["ยอดขายจริง"]
 
             cols[6].write(
                 f"฿{sales_amount:,.2f}"

@@ -1,10 +1,4 @@
 import streamlit as st
-import subprocess
-import sys
-import re
-import shutil
-from datetime import datetime
-from pathlib import Path
 
 from products import (
     load_products_from_db,
@@ -373,7 +367,7 @@ def edit_product_dialog(code):
     c1, c2 = st.columns(2)
 
     with c1:
-    
+
         st.number_input(
             "จำนวนในคลังปัจจุบัน",
             min_value=0,
@@ -381,16 +375,16 @@ def edit_product_dialog(code):
             value=int(row["จำนวนในคลัง"]),
             disabled=True
         )
-    
+
         stock_add = st.number_input(
             "เพิ่มสินค้าเข้าคลัง",
             min_value=0,
             step=1,
             value=0
         )
-    
+
     with c2:
-    
+
         price = st.number_input(
             "ราคาขาย (บาท)",
             min_value=0.0,
@@ -538,115 +532,6 @@ def confirm_delete_dialog(code):
         ):
 
             st.rerun()
-
-
-def run_model2_update_with_progress(update_model_path: Path):
-    """รัน Update_Model2.py พร้อมแสดงความคืบหน้าและเก็บ Model 2 รุ่นล่าสุด"""
-    progress = st.progress(0, text="กำลังเตรียมอัปเดต Model 2...")
-    status_box = st.empty()
-
-    command = [sys.executable, str(update_model_path)]
-
-    try:
-        process = subprocess.Popen(
-            command,
-            cwd=str(update_model_path.parent),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            bufsize=1,
-        )
-
-        current_progress = 5
-        progress.progress(current_progress, text="กำลังเริ่มต้นโปรแกรม...")
-
-        for raw_line in process.stdout:
-            line = raw_line.strip()
-            if not line:
-                continue
-
-            status_box.caption(line[-240:])
-
-            if "กำลังดึง Dataset" in line:
-                current_progress = max(current_progress, 10)
-            elif "พบสินค้าที่มีรูปภาพ" in line:
-                current_progress = max(current_progress, 20)
-            elif "กำลังประมวลผล" in line:
-                current_progress = max(current_progress, 35)
-            elif "เตรียม Crop เสร็จ" in line:
-                current_progress = max(current_progress, 55)
-            elif "สร้าง YOLO Dataset เสร็จ" in line:
-                current_progress = max(current_progress, 65)
-            elif "เริ่ม Train Model 2" in line:
-                current_progress = max(current_progress, 70)
-            elif "Train Model 2 เสร็จแล้ว" in line:
-                current_progress = 98
-
-            # รองรับข้อความ epoch ของ Ultralytics เช่น 12/100 หรือ 12/150
-            match = re.search(r"(\d+)\s*/\s*(\d+)", line)
-            if match and current_progress >= 70:
-                epoch = int(match.group(1))
-                total = max(1, int(match.group(2)))
-                train_progress = 70 + int((epoch / total) * 28)
-                current_progress = max(current_progress, min(98, train_progress))
-
-            progress.progress(
-                min(99, current_progress),
-                text=f"กำลังอัปเดต Model 2... {min(99, current_progress)}%",
-            )
-
-        return_code = process.wait()
-
-        if return_code != 0:
-            progress.progress(100, text="อัปเดตไม่สำเร็จ")
-            st.error(
-                "การอัปเดต Model 2 ไม่สำเร็จ "
-                f"(รหัสข้อผิดพลาด: {return_code}) ดูข้อความด้านบนเพื่อหาสาเหตุ"
-            )
-            return False
-
-        # หา best.pt จากผลการ Train แล้วเก็บเป็นรุ่นล่าสุดและสำรองแบบมีเวลา
-        run_weights = (
-            update_model_path.parent
-            / "tranmodel"
-            / "runs"
-            / "model2"
-            / "weights"
-            / "best.pt"
-        )
-
-        if not run_weights.exists():
-            progress.progress(100, text="Train เสร็จ แต่ไม่พบไฟล์ best.pt")
-            st.warning(
-                "Train เสร็จแล้ว แต่ไม่พบไฟล์ best.pt ที่คาดไว้: "
-                f"{run_weights}"
-            )
-            return False
-
-        models_dir = update_model_path.parent / "models"
-        models_dir.mkdir(parents=True, exist_ok=True)
-
-        latest_path = models_dir / "Model2_latest.pt"
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        backup_path = models_dir / f"Model2_{timestamp}.pt"
-
-        shutil.copy2(run_weights, latest_path)
-        shutil.copy2(run_weights, backup_path)
-
-        progress.progress(100, text="อัปเดต Model 2 เสร็จสมบูรณ์ 100%")
-        st.success(
-            "✅ อัปเดต Model 2 เสร็จแล้ว! "
-            f"\n\nไฟล์ล่าสุด: `{latest_path.name}`"
-        )
-        st.toast("อัปเดต Model 2 เสร็จแล้ว", icon="✅")
-        return True
-
-    except Exception as exc:
-        progress.progress(100, text="เกิดข้อผิดพลาดระหว่างอัปเดต")
-        st.error(f"ไม่สามารถอัปเดต Model 2 ได้: {exc}")
-        return False
 
 
 # =========================================================
@@ -817,8 +702,8 @@ def render_inventory_page():
 
     st.write("")
 
-    spacer, add_col, update_model_col = st.columns(
-        [3.8, 1.3, 1.8]
+    spacer, add_col = st.columns(
+        [4.6, 1.3]
     )
 
     with add_col:
@@ -829,25 +714,6 @@ def render_inventory_page():
             type="primary"
         ):
             add_product_dialog()
-
-    with update_model_col:
-
-        if st.button(
-            "🔄 อัพเดทโมเดล",
-            use_container_width=True,
-            type="primary"
-        ):
-            project_root = Path(__file__).resolve().parents[1]
-            update_model_path = project_root / "Model2" / "Update_Model2.py"
-
-            if not update_model_path.exists():
-                st.error(
-                    f"ไม่พบไฟล์ {update_model_path.name} "
-                    "ในโฟลเดอร์เดียวกับ home.py"
-                )
-            else:
-                run_model2_update_with_progress(update_model_path)
-
 
 
 render_inventory_page()
