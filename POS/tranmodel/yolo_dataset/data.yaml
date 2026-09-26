@@ -3,7 +3,7 @@ train: images/train
 val: images/val
 test: images/test
 
-nc: 6
+nc: 9
 names:
   0: "SN0001"
   1: "SN0002"
@@ -11,3 +11,6 @@ names:
   3: "SN0004"
   4: "SN0005"
   5: "SN0006"
+  6: "SN0007"
+  7: "SN0008"
+  8: "SN0009"

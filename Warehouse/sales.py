@@ -164,25 +164,33 @@ def _fetch_product_sales(start_dt: datetime, end_dt: datetime):
     try:
         cursor = conn.cursor(dictionary=True)
 
+        # แก้บั๊ก: เดิม LEFT JOIN sale_items แล้ว LEFT JOIN sales โดยใส่
+        # เงื่อนไขวันไว้ใน ON — แถว sale_items ที่อยู่นอกช่วงวันไม่ถูกตัดทิ้ง
+        # (แค่ฝั่ง sales เป็น NULL) ทำให้ SUM นับยอดขายทั้งหมดตลอดกาล
+        # ตอนนี้รวมยอดใน subquery ที่ INNER JOIN + กรองวันก่อน
+        # แล้วค่อย LEFT JOIN กลับเข้า products
         cursor.execute(
             """
             SELECT
                 p.product_id,
                 p.product_name,
                 p.price,
-                COALESCE(SUM(si.quantity), 0) AS total_quantity,
-                COALESCE(SUM(si.subtotal), 0) AS total_sales
+                COALESCE(x.total_quantity, 0) AS total_quantity,
+                COALESCE(x.total_sales, 0)    AS total_sales
             FROM products p
-            LEFT JOIN sale_items si
-                ON p.product_id = si.product_id
-            LEFT JOIN sales s
-                ON si.sale_id = s.sale_id
-               AND s.sale_date >= %s
-               AND s.sale_date < %s
-            GROUP BY
-                p.product_id,
-                p.product_name,
-                p.price
+            LEFT JOIN (
+                SELECT
+                    si.product_id,
+                    SUM(si.quantity) AS total_quantity,
+                    SUM(si.subtotal) AS total_sales
+                FROM sale_items si
+                INNER JOIN sales s
+                    ON si.sale_id = s.sale_id
+                WHERE s.sale_date >= %s
+                  AND s.sale_date < %s
+                GROUP BY si.product_id
+            ) x
+                ON p.product_id = x.product_id
             ORDER BY
                 total_sales DESC,
                 p.product_name ASC
@@ -207,11 +215,7 @@ def _fetch_product_sales(start_dt: datetime, end_dt: datetime):
                 ]
             )
 
-        df = pd.DataFrame(rows)
-        for col in ("year_value", "month_value"):
-            if col in df.columns:
-                df.drop(columns=[col], inplace=True)
-        return df
+        return pd.DataFrame(rows)
 
     finally:
         try:
@@ -653,10 +657,6 @@ def render_sales_page():
     download_col1, download_col2 = st.columns(2)
 
     with download_col1:
-        # หมายเหตุ: เอา on_click="ignore" ออก — on_click ต้องเป็น
-        # callable เท่านั้น ส่ง string เข้าไปจะพัง (TypeError) ทันที
-        # ที่ผู้ใช้กดปุ่มจริงๆ ไม่ต้องใส่พารามิเตอร์นี้เลยถ้าไม่มี
-        # callback ที่ต้องการรันตอนกด
         st.download_button(
             label="📥 ดาวน์โหลด CSV",
             data=csv_data,
