@@ -1,0 +1,12 @@
+# Storefront POS app (PySide6) + model training
+ultralytics
+torch
+opencv-python
+numpy
+PySide6
+qrcode
+psutil
+# POS reads products and saves sales through the Warehouse database module
+streamlit
+mysql-connector-python
+pandas
