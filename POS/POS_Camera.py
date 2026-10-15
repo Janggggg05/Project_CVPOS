@@ -1,3 +1,5 @@
+import os
+
 import cv2
 
 from PySide6.QtCore import QTimer, Qt
@@ -22,12 +24,21 @@ class Camera:
 
     def start_camera(self):
         if self.cap is not None and self.cap.isOpened():
-            return
+            return True
 
-        # ใช้กล้องตัวเดิมของแก
-        self.cap = cv2.VideoCapture(1)
+        # เลือกกล้องได้ด้วย environment variable POS_CAMERA_INDEX
+        # (ค่าเริ่มต้น 1 = กล้อง USB ตัวที่สองของเครื่อง POS) ถ้าเปิดไม่ได้
+        # จะลองกล้องตัวแรก (0) ให้ เครื่องที่มีกล้องตัวเดียวจะได้ไม่ขึ้นจอดำ
+        preferred = int(os.getenv("POS_CAMERA_INDEX", "1"))
+
+        for index in dict.fromkeys((preferred, 0)):
+            self.cap = cv2.VideoCapture(index)
+            if self.cap.isOpened():
+                break
+            self.cap.release()
 
         if not self.cap.isOpened():
+            self.cap = None
             self.camera_label.setText("ไม่สามารถเปิดกล้องได้")
             return False
 
@@ -171,7 +182,10 @@ class Camera:
 
         self.is_capturing = False
 
-        self.timer.start(100)
+        if self.cap is None:
+            self.start_camera()
+        else:
+            self.timer.start(100)
 
     def stop_camera(self):
         """ปิดกล้อง"""

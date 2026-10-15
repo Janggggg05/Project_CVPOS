@@ -208,7 +208,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
     def NameBT(self):
         # --- หน้าแรก ---
         self.logo.setText("ชื่อร้านค้า")
-        self.label_1.setText(f"รายการสินค้า (0)")
+        self.label_1.setText("รายการสินค้า (0)")
         self.pushButton.setText("กดยืนยันเพื่อถ่ายภาพสินค้า")
         self.pushButton_2.setText("ถ่ายซ้ำ")
         self.pushButton_3.setText("ยืนยันการซื้อขาย")

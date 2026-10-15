@@ -75,6 +75,8 @@ import cv2
 import numpy as np
 from ultralytics import YOLO
 
+from crop_utils import crop_one
+
 
 # ทำให้สามารถ import Warehouse/connect_db.py ได้เมื่อรันไฟล์จากโฟลเดอร์ POS
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -116,7 +118,8 @@ PRUNE_DELETED = True
 
 # เลขเวอร์ชันของโค้ด crop (order_points / perspective_crop / detect_and_crop)
 # ให้เพิ่มเลขนี้ทุกครั้งที่แก้วิธีครอป เพื่อให้ crop เก่าถูกสร้างใหม่อัตโนมัติ
-CROP_LOGIC_VERSION = 2
+# v3: ครอปแบบสี่เหลี่ยมตรง + ขอบเผื่อ (crop_utils.crop_one) ให้ตรงกับหน้า POS
+CROP_LOGIC_VERSION = 3
 
 # ผลลัพธ์การ Crop และ YOLO Dataset
 TRANMODEL_ROOT = BASE_DIR / "tranmodel"
@@ -539,7 +542,9 @@ def detect_and_crop(
     เหตุผล:
     - Dataset ของเราแต่ละภาพมีสินค้าเพียง 1 ชิ้น
     - ไม่บันทึกทุก detection เพราะอาจทำให้เกิดหลาย crop ต่อภาพ
-    - ยังคงใช้ perspective_crop() เดิมเพื่อปรับมุมมองจาก OBB
+    - ครอปด้วย crop_utils.crop_one() วิธีเดียวกับหน้า POS ตอนขายจริง
+      (เดิมใช้ perspective_crop() หมุนภาพให้ตรง แต่หน้า POS ไม่ได้หมุน
+      ทำให้ภาพตอนเทรนกับตอนใช้งานหน้าตาไม่เหมือนกัน)
     """
     image = cv2.imread(str(image_path))
 
@@ -578,9 +583,9 @@ def detect_and_crop(
         )
         return []
 
-    cropped = perspective_crop(image, best_corners)
+    cropped = crop_one(image, best_corners)
 
-    if cropped is None:
+    if cropped is None or cropped.size == 0:
         log(f"Crop ไม่สำเร็จ: {image_path.name}")
         return []
 

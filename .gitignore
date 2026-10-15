@@ -27,3 +27,11 @@ yolov8s.pt
 # OS
 .DS_Store
 Thumbs.db
+
+# Editor settings
+.vscode/
+
+# Runtime state written by the POS settings screen
+POS/model2_status.json
+POS/model2_update.lock
+POS/models/active_version.txt
