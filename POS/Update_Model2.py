@@ -768,35 +768,58 @@ def collect_existing_crops(crops_root: Path) -> tuple[list[str], dict[str, list[
 # YOLO DATASET
 # =========================================================
 
+def source_image_key(crop_path: Path) -> str:
+    """
+    ชื่อภาพต้นฉบับของ crop เช่น
+    image_180002_crop_3.jpg / image_180002_object_001.jpg -> image_180002
+    """
+    stem = crop_path.stem
+    for marker in ("_crop_", "_object_"):
+        if marker in stem:
+            return stem.rsplit(marker, 1)[0]
+    return stem
+
+
 def split_files(
     files: list[Path],
 ) -> tuple[list[Path], list[Path], list[Path]]:
     """
-    แบ่งไฟล์เป็น train / val / test
-    """
-    files = list(files)
-    random.shuffle(files)
+    แบ่งไฟล์เป็น train / val / test โดยแบ่งตาม "ภาพต้นฉบับ" ไม่ใช่ตาม crop
 
-    total = len(files)
+    เหตุผล: crop หลายชิ้นจากภาพเดียวกันแทบจะเป็นภาพเดียวกัน
+    (สินค้าชิ้นเดิม แสงเดิม มุมเดิม) ถ้าแยก crop พวกนี้ไปอยู่ทั้งใน train
+    และ test โมเดลจะได้ "เห็นข้อสอบก่อน" ทำให้ค่า precision / mAP บน
+    test สูงเกินจริง จึงจัดกลุ่ม crop ตามภาพต้นฉบับ แล้วสุ่มแบ่งทั้งกลุ่ม
+    """
+    groups: dict[str, list[Path]] = defaultdict(list)
+    for path in files:
+        groups[source_image_key(path)].append(path)
+
+    keys = sorted(groups)
+    random.shuffle(keys)
+
+    total = len(keys)
 
     if total == 1:
-        return files, [], []
+        train_keys, val_keys, test_keys = keys, [], []
+    elif total == 2:
+        train_keys, val_keys, test_keys = [keys[0]], [keys[1]], []
+    else:
+        train_count = max(1, int(total * TRAIN_RATIO))
+        val_count = max(1, int(total * VAL_RATIO))
 
-    if total == 2:
-        return [files[0]], [files[1]], []
+        if train_count + val_count >= total:
+            val_count = 1
+            train_count = total - 1
 
-    train_count = max(1, int(total * TRAIN_RATIO))
-    val_count = max(1, int(total * VAL_RATIO))
+        train_keys = keys[:train_count]
+        val_keys = keys[train_count:train_count + val_count]
+        test_keys = keys[train_count + val_count:]
 
-    if train_count + val_count >= total:
-        val_count = 1
-        train_count = total - 1
+    def expand(selected: list[str]) -> list[Path]:
+        return [path for key in selected for path in groups[key]]
 
-    train_files = files[:train_count]
-    val_files = files[train_count:train_count + val_count]
-    test_files = files[train_count + val_count:]
-
-    return train_files, val_files, test_files
+    return expand(train_keys), expand(val_keys), expand(test_keys)
 
 
 def write_yolo_label(
