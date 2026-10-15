@@ -616,7 +616,7 @@ def render_sales_page():
     else:
         st.dataframe(
             display_df,
-            use_container_width=True,
+            width="stretch",
             hide_index=True,
             column_config={
                 "รหัสสินค้า": st.column_config.TextColumn(
@@ -662,7 +662,7 @@ def render_sales_page():
             data=csv_data,
             file_name="sales_report.csv",
             mime="text/csv",
-            use_container_width=True,
+            width="stretch",
         )
 
     with download_col2:
@@ -671,7 +671,7 @@ def render_sales_page():
             data=excel_data,
             file_name="sales_report.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            use_container_width=True,
+            width="stretch",
         )
 
 

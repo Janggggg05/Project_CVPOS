@@ -1,3 +1,4 @@
+import os
 from datetime import datetime
 from io import BytesIO
 
@@ -16,8 +17,11 @@ from PySide6.QtWidgets import (
 #
 # ตัวอย่าง: "0812345678" หรือ "1234567890123"
 #
-# *** ต้องเปลี่ยนเป็นเบอร์/เลขจริงของร้านก่อนใช้งานจริง ***
-PROMPTPAY_ID = "0983694792"
+# ตั้งค่าด้วย environment variable PROMPTPAY_ID ก่อนเปิดโปรแกรม เช่น
+#   Windows:     set PROMPTPAY_ID=0812345678
+#   macOS/Linux: export PROMPTPAY_ID=0812345678
+# ไม่เขียนเบอร์จริงไว้ในโค้ด เพราะโค้ดขึ้น GitHub ได้ทุกคนเห็น
+PROMPTPAY_ID = os.getenv("PROMPTPAY_ID", "")
 
 
 def _format_promptpay_target(promptpay_id: str) -> tuple[str, str]:
@@ -167,7 +171,7 @@ class PaymentMixin:
 
             pip install "qrcode[pil]"
 
-        ต้องตั้งค่า PROMPTPAY_ID ด้านบนของไฟล์นี้เป็นเบอร์/เลขจริงของร้าน
+        ต้องตั้งค่า PROMPTPAY_ID (environment variable) เป็นเบอร์/เลขจริงของร้าน
         ก่อนใช้งาน ไม่งั้น QR จะสแกนได้แต่โอนผิดบัญชี
         """
         try:
@@ -177,6 +181,15 @@ class PaymentMixin:
                 self, "ขาดไลบรารี",
                 "ยังไม่ได้ติดตั้งไลบรารี qrcode สำหรับสร้าง QR พร้อมเพย์\n"
                 "กรุณารันคำสั่ง: pip install \"qrcode[pil]\""
+            )
+            return None
+
+        if not PROMPTPAY_ID:
+            QMessageBox.warning(
+                self, "ยังไม่ได้ตั้งค่าพร้อมเพย์",
+                "กรุณาตั้งค่า environment variable PROMPTPAY_ID "
+                "เป็นเบอร์โทรหรือเลขประจำตัวที่ผูกพร้อมเพย์ของร้าน "
+                "แล้วเปิดโปรแกรมใหม่"
             )
             return None
 

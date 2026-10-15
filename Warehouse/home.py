@@ -176,7 +176,7 @@ def add_product_dialog():
 
         if st.button(
             "💾 บันทึก",
-            use_container_width=True,
+            width="stretch",
             type="primary"
         ):
 
@@ -246,7 +246,7 @@ def add_product_dialog():
 
         if st.button(
             "ยกเลิก",
-            use_container_width=True
+            width="stretch"
         ):
 
             st.rerun()
@@ -400,7 +400,7 @@ def edit_product_dialog(code):
 
         if st.button(
             "💾 บันทึกการแก้ไข",
-            use_container_width=True,
+            width="stretch",
             type="primary"
         ):
 
@@ -478,7 +478,7 @@ def edit_product_dialog(code):
 
         if st.button(
             "ยกเลิก",
-            use_container_width=True
+            width="stretch"
         ):
 
             st.rerun()
@@ -501,7 +501,7 @@ def confirm_delete_dialog(code):
 
         if st.button(
             "ยืนยัน",
-            use_container_width=True,
+            width="stretch",
             type="primary"
         ):
 
@@ -528,7 +528,7 @@ def confirm_delete_dialog(code):
 
         if st.button(
             "ยกเลิก",
-            use_container_width=True
+            width="stretch"
         ):
 
             st.rerun()
@@ -710,7 +710,7 @@ def render_inventory_page():
 
         if st.button(
             "➕ เพิ่มรายการ",
-            use_container_width=True,
+            width="stretch",
             type="primary"
         ):
             add_product_dialog()

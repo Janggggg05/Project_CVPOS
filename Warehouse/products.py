@@ -135,8 +135,23 @@ def _ensure_storefront_table(conn) -> None:
     cursor.close()
 
 
-@st.cache_resource
 def _ensure_storefront_table_ready() -> bool:
+    """คืน True ถ้าตาราง storefront_products พร้อมใช้งาน
+
+    แยกส่วนที่ cache ไว้ (_ensure_storefront_table_cached) ให้ "โยน error"
+    เมื่อทำไม่สำเร็จ เพราะ st.cache_resource ไม่ cache ผลที่เป็น error
+    ครั้งถัดไปจึงลองใหม่เองได้ เดิมคืนค่า False ซึ่งถูก cache ไว้ด้วย ถ้า DB
+    ล่มแค่ตอนเปิดเว็บครั้งแรก ระบบจะไม่สร้างตารางอีกเลยจนกว่าจะรีสตาร์ต
+    """
+    try:
+        return _ensure_storefront_table_cached()
+    except RuntimeError as e:
+        print(f"[_ensure_storefront_table_ready] {e}")
+        return False
+
+
+@st.cache_resource
+def _ensure_storefront_table_cached() -> bool:
     """
     รัน _ensure_storefront_table ครั้งเดียวต่อ process
 
@@ -154,12 +169,7 @@ def _ensure_storefront_table_ready() -> bool:
     conn = get_connection()
 
     if conn is None:
-        # ไม่ cache ผล False ไว้ ให้ลองใหม่ในครั้งถัดไปที่เชื่อมต่อได้
-        # (คืนค่าปกติ แต่ไม่ได้ป้องกัน retry เพราะ cache_resource
-        # จะจำผลนี้ไว้เช่นกัน — ถ้าพบว่า DB ล่มตอน start แล้ว
-        # ฟังก์ชันนี้ค้างเป็น False ตลอด ให้ clear cache ด้วย
-        # _ensure_storefront_table_ready.clear() แล้วเรียกใหม่)
-        return False
+        raise RuntimeError("เชื่อมต่อฐานข้อมูลไม่สำเร็จ")
 
     try:
         _ensure_storefront_table(conn)
@@ -167,9 +177,8 @@ def _ensure_storefront_table_ready() -> bool:
         return True
 
     except Error as e:
-        print(f"[_ensure_storefront_table_ready] {e}")
         conn.rollback()
-        return False
+        raise RuntimeError(str(e)) from e
 
     finally:
         conn.close()
@@ -550,6 +559,17 @@ def update_product_db(
             cursor.execute(
                 """
                 UPDATE product_images
+                SET product_id = %s
+                WHERE product_id = %s
+                """,
+                (new_code, code),
+            )
+
+            # ประวัติการขายก็ต้องย้ายตาม ไม่งั้นยอด "ขายออกไปแล้ว" และยอดขาย
+            # จริงของสินค้านี้จะกลายเป็น 0 ทันทีหลังเปลี่ยนรหัส
+            cursor.execute(
+                """
+                UPDATE sale_items
                 SET product_id = %s
                 WHERE product_id = %s
                 """,

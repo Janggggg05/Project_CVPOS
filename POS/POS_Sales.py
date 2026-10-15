@@ -50,7 +50,6 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-import cv2
 import numpy as np
 
 from PySide6.QtCore import QLocale, Qt, Signal
@@ -64,7 +63,7 @@ from PySide6.QtWidgets import (
     QTableWidgetItem,
 )
 
-from Crop_Model2 import crop_one
+from crop_utils import MODEL1_MIN_CONF, crop_one, filter_overlapping
 
 
 # ทำให้ import Warehouse.connect_db ได้เมื่อรันจากโฟลเดอร์ POS
@@ -92,19 +91,12 @@ BASE_DIR = Path(__file__).resolve().parent
 # path เดียวกับที่ POS_CreateUI.py เขียนโมเดลที่ "บันทึกและเริ่มใช้งาน" ไว้
 MODEL2_PATH = BASE_DIR / "models" / "Model2.pt"
 
-# Model 1 confidence: เลือกเฉพาะ Object ที่ค่อนข้างมั่นใจมาครอปส่ง Model 2
-MODEL1_MIN_CONF = 0.5
-
 # Model 2 confidence: ถ้าต่ำกว่านี้ถือว่าจำแนกไม่ออก ไม่เพิ่มเข้าตะกร้า
 # (กันของที่ไม่ใช่สินค้าจริง เช่น เมาส์/สิ่งของอื่นที่ Model 1 เผลอตรวจจับ)
 MODEL2_MIN_CONF = 0.6
 
-# กันนับของชิ้นเดียวกันซ้ำเป็นหลายชิ้น: ถ้ากล่องตรวจจับ (OBB) ของ Model 1
-# สองกล่องซ้อนทับกันเกิน IoU นี้ ถือว่าเป็นของชิ้นเดียวกัน (Model 1 บางที
-# ตรวจจับวัตถุเดียวเป็นหลายกล่องไม่ผ่าน NMS สมบูรณ์ 100%) จะเก็บไว้แค่
-# กล่องที่ confidence สูงสุดกล่องเดียว ไม่งั้นจำนวน/ยอดรวมในตะกร้าจะพอง
-# ผิดพลาด (เช่น ของจริงมี 1 ชิ้น แต่ถูกเพิ่มเป็น 12 ชิ้น)
-NMS_IOU_THRESHOLD = 0.5
+# MODEL1_MIN_CONF และเกณฑ์ตัดกล่องซ้อน (NMS) อยู่ใน crop_utils.py
+# ใช้ค่าเดียวกับตอนเตรียมข้อมูลเทรน
 
 PLACEHOLDER_TEXT = "ไม่มีรูป"
 
@@ -205,8 +197,11 @@ class Model2Classifier:
 def fetch_product_for_cart(product_id: str) -> dict | None:
     """
     ค้นสินค้าจากตาราง products ด้วยรหัสสินค้า คืนข้อมูลที่ใช้แสดงในตะกร้า:
-    ชื่อ, ราคา, จำนวนในคลัง, รูปภาพหลัก (BLOB เดียวกับที่หน้าเว็บ
-    Warehouse ใช้โชว์หน้าร้าน -- ดู products.py: image_path)
+    ชื่อ, ราคาหลังหักโปรโมชั่น, ราคาเต็ม, จำนวนในคลัง, รูปภาพหลัก (BLOB
+    เดียวกับที่หน้าเว็บ Warehouse ใช้โชว์หน้าร้าน -- ดู products.py: image_path)
+
+    โปรโมชั่นตั้งจากหน้า "หน้าร้าน" บนเว็บ (storefront_products) เดิมหน้า
+    POS ไม่ได้อ่านค่านี้เลย ตั้งส่วนลดไว้แค่ไหนลูกค้าก็จ่ายราคาเต็ม
 
     คืนค่า None ถ้าไม่พบสินค้ารหัสนี้ในระบบ หรือเชื่อมต่อ DB ไม่สำเร็จ
     """
@@ -219,13 +214,18 @@ def fetch_product_for_cart(product_id: str) -> dict | None:
         cursor.execute(
             """
             SELECT
-                product_id,
-                product_name,
-                price,
-                stock_quantity,
-                image_path
-            FROM products
-            WHERE product_id = %s
+                p.product_id,
+                p.product_name,
+                p.price,
+                p.stock_quantity,
+                p.image_path,
+                COALESCE(sp.promotion_type, 'none') AS promotion_type,
+                COALESCE(sp.promotion_value, 0) AS promotion_value,
+                COALESCE(sp.promotion_active, 0) AS promotion_active
+            FROM products p
+            LEFT JOIN storefront_products sp
+                ON sp.product_id = p.product_id
+            WHERE p.product_id = %s
             """,
             (product_id,),
         )
@@ -235,10 +235,18 @@ def fetch_product_for_cart(product_id: str) -> dict | None:
         if row is None:
             return None
 
+        full_price = float(row["price"] or 0)
+
         return {
             "product_id": str(row["product_id"]),
             "product_name": row["product_name"] or "",
-            "price": float(row["price"] or 0),
+            "price": apply_promotion(
+                full_price,
+                row["promotion_type"],
+                float(row["promotion_value"] or 0),
+                bool(row["promotion_active"]),
+            ),
+            "full_price": full_price,
             "stock_quantity": int(row["stock_quantity"] or 0),
             "main_image": row["image_path"],  # bytes หรือ None
         }
@@ -246,6 +254,71 @@ def fetch_product_for_cart(product_id: str) -> dict | None:
     except Exception as error:  # noqa: BLE001
         print(f"[fetch_product_for_cart] {error}")
         return None
+
+    finally:
+        conn.close()
+
+
+def apply_promotion(
+    price: float,
+    promotion_type: str,
+    promotion_value: float,
+    promotion_active: bool,
+) -> float:
+    """ราคาหลังหักโปรโมชั่น สูตรเดียวกับหน้า "หน้าร้าน" บนเว็บ (store.py)"""
+    if not promotion_active:
+        return price
+
+    kind = str(promotion_type or "none").lower()
+
+    if kind == "percent":
+        price = price * (1 - min(max(promotion_value, 0.0), 100.0) / 100)
+    elif kind == "amount":
+        price = price - max(promotion_value, 0.0)
+
+    return round(max(price, 0.0), 2)
+
+
+def check_storefront_stock(cart_items: list[dict]) -> str | None:
+    """เช็กว่าหน้าร้านมีของพอขายทุกรายการ ก่อนเริ่มรับเงิน คืนข้อความ error
+    ถ้าไม่พอ หรือ None ถ้าพร้อมขาย
+
+    เดิมเช็กสต๊อกตอนบันทึกการขาย ซึ่งเกิดหลังลูกค้าจ่ายเงินไปแล้ว ถ้าของ
+    ไม่พอ เงินถูกรับไปแต่การขายไม่ถูกบันทึก"""
+    if not cart_items:
+        return "ตะกร้าว่าง ไม่มีรายการให้ชำระ"
+
+    conn = get_connection()
+    if conn is None:
+        return "เชื่อมต่อฐานข้อมูลไม่สำเร็จ"
+
+    try:
+        cursor = conn.cursor()
+        problems = []
+
+        for item in cart_items:
+            cursor.execute(
+                """
+                SELECT display_quantity
+                FROM storefront_products
+                WHERE product_id = %s
+                """,
+                (item["product_id"],),
+            )
+            row = cursor.fetchone()
+            available = int(row[0]) if row else 0
+
+            if available < int(item["quantity"]):
+                problems.append(
+                    f"{item['product_id']}: หน้าร้านมี {available} ชิ้น "
+                    f"แต่ในตะกร้ามี {item['quantity']} ชิ้น"
+                )
+
+        cursor.close()
+        return "\n".join(problems) or None
+
+    except Exception as error:  # noqa: BLE001
+        return f"ตรวจสอบสต๊อกไม่สำเร็จ: {error}"
 
     finally:
         conn.close()
@@ -443,6 +516,8 @@ class SalesCartWidget(QTableWidget):
 
         # row index -> product_id (เก็บคู่กันไว้หาแถวซ้ำตอนสแกนซ้ำสินค้าเดิม)
         self._row_product_ids: list[str] = []
+        # row index -> ราคาเต็มก่อนหักโปรโมชั่น (ใช้คำนวณยอดที่ลูกค้าประหยัด)
+        self._row_full_prices: list[float] = []
 
         self.setHorizontalHeaderLabels(COLUMN_HEADERS)
         self.setEditTriggers(QAbstractItemView.NoEditTriggers)
@@ -474,7 +549,7 @@ class SalesCartWidget(QTableWidget):
         """
         รับภาพต้นฉบับ (Camera.capture_image()) + รายการ Object ที่ Model 1
         ตรวจพบ (Camera.last_objects) กรอง Object ที่ตำแหน่งซ้อนทับกันมาก
-        ออกก่อน (กันนับของชิ้นเดียวกันซ้ำ ดู NMS_IOU_THRESHOLD) แล้วครอป
+        ออกก่อน (กันนับของชิ้นเดียวกันซ้ำ ดู crop_utils.NMS_IOU_THRESHOLD) แล้วครอป
         แต่ละ Object ที่เหลือส่งให้ Model 2 จำแนก จากนั้นเพิ่ม/เพิ่มจำนวน
         ในตะกร้าเฉพาะรายการที่จำแนกได้ชัดเจนและค้นเจอในฐานข้อมูล
 
@@ -489,7 +564,11 @@ class SalesCartWidget(QTableWidget):
             and obj.get("polygon") and len(obj["polygon"]) == 4
         ]
 
-        kept = self._filter_overlapping(candidates)
+        keep = filter_overlapping(
+            [obj["polygon"] for obj in candidates],
+            [obj.get("confidence", 0.0) for obj in candidates],
+        )
+        kept = [candidates[i] for i in keep]
 
         added = 0
 
@@ -514,61 +593,6 @@ class SalesCartWidget(QTableWidget):
             added += 1
 
         return added
-
-    @classmethod
-    def _filter_overlapping(cls, objects: list[dict]) -> list[dict]:
-        """ตัด Object ที่ตำแหน่งซ้อนทับกล่องอื่นที่ confidence สูงกว่าออก
-        (NMS แบบง่าย ไม่สนใจ class) เพื่อไม่ให้ของชิ้นเดียวถูกตรวจจับซ้ำ
-        เป็นหลายกล่องแล้วถูกนับเป็นหลายชิ้นในตะกร้า"""
-        ordered = sorted(
-            objects, key=lambda o: o.get("confidence", 0.0), reverse=True
-        )
-
-        kept: list[dict] = []
-        kept_boxes: list[tuple[float, float, float, float]] = []
-
-        for obj in ordered:
-            box = cls._polygon_bbox(obj["polygon"])
-
-            if any(
-                cls._bbox_iou(box, kept_box) > NMS_IOU_THRESHOLD
-                for kept_box in kept_boxes
-            ):
-                continue
-
-            kept.append(obj)
-            kept_boxes.append(box)
-
-        return kept
-
-    @staticmethod
-    def _polygon_bbox(
-        polygon: list[tuple[float, float]],
-    ) -> tuple[float, float, float, float]:
-        xs = [float(p[0]) for p in polygon]
-        ys = [float(p[1]) for p in polygon]
-        return (min(xs), min(ys), max(xs), max(ys))
-
-    @staticmethod
-    def _bbox_iou(
-        box_a: tuple[float, float, float, float],
-        box_b: tuple[float, float, float, float],
-    ) -> float:
-        ax1, ay1, ax2, ay2 = box_a
-        bx1, by1, bx2, by2 = box_b
-
-        inter_w = max(0.0, min(ax2, bx2) - max(ax1, bx1))
-        inter_h = max(0.0, min(ay2, by2) - max(ay1, by1))
-        inter_area = inter_w * inter_h
-
-        if inter_area <= 0:
-            return 0.0
-
-        area_a = max(0.0, ax2 - ax1) * max(0.0, ay2 - ay1)
-        area_b = max(0.0, bx2 - bx1) * max(0.0, by2 - by1)
-        union = area_a + area_b - inter_area
-
-        return inter_area / union if union > 0 else 0.0
 
     @staticmethod
     def _crop_object(
@@ -598,6 +622,9 @@ class SalesCartWidget(QTableWidget):
         row = self.rowCount()
         self.insertRow(row)
         self._row_product_ids.insert(row, product_id)
+        self._row_full_prices.insert(
+            row, float(product.get("full_price", product["price"]))
+        )
 
         # ---------- รูปภาพหลัก ----------
         image_label = QLabel()
@@ -639,8 +666,11 @@ class SalesCartWidget(QTableWidget):
         spin_box.setLocale(QLocale(QLocale.English, QLocale.UnitedStates))
         spin_box.setRange(1, 9999)
         spin_box.setValue(qty)
+        # หาแถวจากตัว spin box ตอนค่าเปลี่ยน ไม่จำเลขแถวไว้ตอนสร้าง
+        # เดิมจำเลขแถวไว้ พอลบแถวข้างบนออก แถวที่เหลือเลื่อนขึ้น แต่ spin box
+        # ยังส่งเลขแถวเดิม ราคารวมเลยไปอัปเดตผิดแถว
         spin_box.valueChanged.connect(
-            lambda _value, row=row: self._on_quantity_changed(row)
+            lambda _value, box=spin_box: self._on_quantity_changed_for(box)
         )
         self.setCellWidget(row, COLUMN_QTY, spin_box)
 
@@ -650,8 +680,11 @@ class SalesCartWidget(QTableWidget):
 
         self.cartChanged.emit()
 
-    def _on_quantity_changed(self, row: int) -> None:
-        self._update_subtotal(row)
+    def _on_quantity_changed_for(self, spin_box: QSpinBox) -> None:
+        for row in range(self.rowCount()):
+            if self.cellWidget(row, COLUMN_QTY) is spin_box:
+                self._update_subtotal(row)
+                break
         self.cartChanged.emit()
 
     def _row_price(self, row: int) -> float:
@@ -700,12 +733,14 @@ class SalesCartWidget(QTableWidget):
         for row in rows:
             self.removeRow(row)
             del self._row_product_ids[row]
+            del self._row_full_prices[row]
 
         self.cartChanged.emit()
 
     def clear_cart(self) -> None:
         self.setRowCount(0)
         self._row_product_ids.clear()
+        self._row_full_prices.clear()
         self.cartChanged.emit()
 
     # -----------------------------------------------------
@@ -723,6 +758,13 @@ class SalesCartWidget(QTableWidget):
     def total_amount(self) -> float:
         return sum(
             self._row_subtotal(row) for row in range(self.rowCount())
+        )
+
+    def total_savings(self) -> float:
+        """ยอดที่ลูกค้าประหยัดจากโปรโมชั่น = (ราคาเต็ม - ราคาขาย) x จำนวน"""
+        return sum(
+            max(0.0, full - self._row_price(row)) * self._row_quantity(row)
+            for row, full in enumerate(self._row_full_prices)
         )
 
     def cart_items(self) -> list[dict]:

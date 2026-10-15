@@ -1,5 +1,4 @@
 import streamlit as st
-import pandas as pd
 
 from products import (
     load_products_from_db,
@@ -237,14 +236,14 @@ def add_storefront_items_dialog():
         with b1:
             add_clicked = st.form_submit_button(
                 "➕ เพิ่มรายการที่เลือก",
-                use_container_width=True,
+                width="stretch",
                 type="primary",
             )
 
         with b2:
             cancel_clicked = st.form_submit_button(
                 "ยกเลิก",
-                use_container_width=True,
+                width="stretch",
             )
 
         if add_clicked:
@@ -496,7 +495,7 @@ def edit_storefront_item_dialog(product_id):
 
         save_clicked = st.button(
             "💾 บันทึก",
-            use_container_width=True,
+            width="stretch",
             type="primary",
         )
 
@@ -504,7 +503,7 @@ def edit_storefront_item_dialog(product_id):
 
         cancel_clicked = st.button(
             "ยกเลิก",
-            use_container_width=True,
+            width="stretch",
         )
 
     if save_clicked:
@@ -597,7 +596,7 @@ def remove_storefront_item_dialog(product_id):
 
         confirm = st.button(
             "🗑️ นำออกจากหน้าร้าน",
-            use_container_width=True,
+            width="stretch",
             type="primary",
         )
 
@@ -605,7 +604,7 @@ def remove_storefront_item_dialog(product_id):
 
         cancel = st.button(
             "ยกเลิก",
-            use_container_width=True,
+            width="stretch",
         )
 
     if confirm:
@@ -911,7 +910,7 @@ def render_storefront_page():
 
         if st.button(
             "➕ เพิ่มรายการ",
-            use_container_width=True,
+            width="stretch",
             type="primary",
         ):
             add_storefront_items_dialog()
