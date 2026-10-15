@@ -9,9 +9,6 @@ import os
 from connect_db import get_connection
 
 
-# =========================================================
-# ตั้งค่าฟอนต์ไทยสำหรับ matplotlib
-# =========================================================
 FONT_PATH = os.path.join(
     os.path.dirname(__file__),
     "font",
@@ -35,9 +32,6 @@ else:
     )
 
 
-# =========================================================
-# ธีม
-# =========================================================
 st.markdown(
     """
     <style>
@@ -97,24 +91,8 @@ st.markdown(
 )
 
 
-# =========================================================
-# SQL
-# =========================================================
-# หมายเหตุสำคัญ: ฟังก์ชัน _fetch_* ทั้ง 3 ตัวถูกครอบด้วย
-# @st.cache_data(ttl=60) เพื่อไม่ให้ query DB ใหม่ทุกครั้งที่
-# fragment rerun (เช่น ตอนผู้ใช้พิมพ์ในช่องค้นหาสินค้า ซึ่งแค่
-# filter ข้อมูลที่ดึงมาแล้วในหน่วยความจำ ไม่ได้ต้องการข้อมูลใหม่
-# จาก DB เลย) — cache key คือ (start_dt, end_dt[, period_key])
-# ถ้าเรียกซ้ำด้วยช่วงเวลาเดิมจะได้ผลจาก cache ทันที ไม่ยิง SQL ซ้ำ
-#
-# ttl=60 วินาที กันข้อมูลค้างนานเกินไปหลังมีออเดอร์ใหม่เข้ามา
-# ถ้าต้องการข้อมูลสดทันทีเสมอ ปรับ ttl ให้สั้นลงได้ แต่จะแลกกับ
-# จำนวน query ที่ยิงไป DB มากขึ้นตามไปด้วย
-# =========================================================
-
 @st.cache_data(ttl=60, show_spinner=False)
 def _fetch_sales_summary(start_dt: datetime, end_dt: datetime):
-    """ดึงยอดขายรวมและจำนวนบิลในช่วงเวลาที่เลือก"""
     conn = get_connection()
 
     if conn is None:
@@ -152,10 +130,6 @@ def _fetch_sales_summary(start_dt: datetime, end_dt: datetime):
 
 @st.cache_data(ttl=60, show_spinner=False)
 def _fetch_product_sales(start_dt: datetime, end_dt: datetime):
-    """
-    ดึงยอดขายแยกตามสินค้าทุกตัว
-    สินค้าที่ไม่ได้ขายในช่วงเวลานั้นยังแสดงอยู่และมียอดเป็น 0
-    """
     conn = get_connection()
 
     if conn is None:
@@ -170,19 +144,22 @@ def _fetch_product_sales(start_dt: datetime, end_dt: datetime):
                 p.product_id,
                 p.product_name,
                 p.price,
-                COALESCE(SUM(si.quantity), 0) AS total_quantity,
-                COALESCE(SUM(si.subtotal), 0) AS total_sales
+                COALESCE(x.total_quantity, 0) AS total_quantity,
+                COALESCE(x.total_sales, 0)    AS total_sales
             FROM products p
-            LEFT JOIN sale_items si
-                ON p.product_id = si.product_id
-            LEFT JOIN sales s
-                ON si.sale_id = s.sale_id
-               AND s.sale_date >= %s
-               AND s.sale_date < %s
-            GROUP BY
-                p.product_id,
-                p.product_name,
-                p.price
+            LEFT JOIN (
+                SELECT
+                    si.product_id,
+                    SUM(si.quantity) AS total_quantity,
+                    SUM(si.subtotal) AS total_sales
+                FROM sale_items si
+                INNER JOIN sales s
+                    ON si.sale_id = s.sale_id
+                WHERE s.sale_date >= %s
+                  AND s.sale_date < %s
+                GROUP BY si.product_id
+            ) x
+                ON p.product_id = x.product_id
             ORDER BY
                 total_sales DESC,
                 p.product_name ASC
@@ -192,10 +169,6 @@ def _fetch_product_sales(start_dt: datetime, end_dt: datetime):
 
         rows = cursor.fetchall()
 
-        # หมายเหตุ: ถ้าตาราง products ว่างเปล่าจริงๆ (edge case)
-        # rows จะเป็น [] แล้ว pd.DataFrame([]) จะไม่มี column เลย
-        # ทำให้โค้ดด้านล่างที่ rename/select column พังทันที
-        # กำหนด column ล่วงหน้าไว้กันเคสนี้
         if not rows:
             return pd.DataFrame(
                 columns=[
@@ -207,11 +180,7 @@ def _fetch_product_sales(start_dt: datetime, end_dt: datetime):
                 ]
             )
 
-        df = pd.DataFrame(rows)
-        for col in ("year_value", "month_value"):
-            if col in df.columns:
-                df.drop(columns=[col], inplace=True)
-        return df
+        return pd.DataFrame(rows)
 
     finally:
         try:
@@ -227,7 +196,6 @@ def _fetch_sales_trend(
     end_dt: datetime,
     period_key: str,
 ):
-    """ดึงข้อมูลสำหรับกราฟแนวโน้มยอดขาย"""
     conn = get_connection()
 
     if conn is None:
@@ -251,8 +219,6 @@ def _fetch_sales_trend(
             rows = cursor.fetchall()
 
         elif period_key == "ปีนี้":
-            # ไม่ใช้ DATE_FORMAT('%Y-%m-01') เพราะ %Y/%m อาจชนกับ
-            # parameter processing ของ mysql.connector
             query = """
                 SELECT
                     YEAR(sale_date) AS year_value,
@@ -267,7 +233,6 @@ def _fetch_sales_trend(
             cursor.execute(query, (start_dt, end_dt))
             rows = cursor.fetchall()
 
-            # แปลงปี+เดือนเป็น datetime เพื่อให้กราฟใช้แกนเวลาได้
             for row in rows:
                 row["period"] = datetime(
                     int(row["year_value"]),
@@ -302,9 +267,6 @@ def _fetch_sales_trend(
         conn.close()
 
 
-# =========================================================
-# ช่วงเวลา
-# =========================================================
 def _get_period():
     period_key = st.selectbox(
         "ช่วงเวลา",
@@ -372,10 +334,6 @@ def _get_period():
     return period_key, start_date, end_date, start_dt, end_dt
 
 
-# =========================================================
-# ตัวสร้างไฟล์ดาวน์โหลด (แคชไว้ ไม่ต้องสร้างใหม่ทุก rerun)
-# =========================================================
-
 @st.cache_data(show_spinner=False)
 def _export_to_csv_bytes(export_df: pd.DataFrame) -> bytes:
     return export_df.to_csv(index=False).encode("utf-8-sig")
@@ -398,12 +356,8 @@ def _export_to_excel_bytes(export_df: pd.DataFrame) -> bytes:
     return excel_buffer.getvalue()
 
 
-# =========================================================
-# หน้ารายงานยอดขาย
-# =========================================================
 @st.fragment
 def render_sales_page():
-
     st.markdown(
         '<div class="main-title">📊 รายงานยอดขาย</div>',
         unsafe_allow_html=True,
@@ -416,9 +370,6 @@ def render_sales_page():
 
     period_key, start_date, end_date, start_dt, end_dt = period
 
-    # -----------------------------------------------------
-    # ดึงข้อมูล (แคชไว้ตามช่วงเวลา — ดู @st.cache_data ด้านบน)
-    # -----------------------------------------------------
     summary = _fetch_sales_summary(start_dt, end_dt)
     product_df = _fetch_product_sales(start_dt, end_dt)
     trend_df = _fetch_sales_trend(
@@ -433,9 +384,6 @@ def render_sales_page():
         )
         return
 
-    # -----------------------------------------------------
-    # เตรียมข้อมูล
-    # -----------------------------------------------------
     total_sales = float(summary.get("total_sales", 0) or 0)
     total_bills = int(summary.get("total_bills", 0) or 0)
 
@@ -460,9 +408,6 @@ def render_sales_page():
     else:
         sold_product_count = 0
 
-    # -----------------------------------------------------
-    # ช่วงเวลาที่กำลังดู
-    # -----------------------------------------------------
     if start_date == end_date:
         period_text = start_date.strftime("%d/%m/%Y")
     else:
@@ -473,9 +418,6 @@ def render_sales_page():
 
     st.caption(f"แสดงข้อมูล: {period_text}")
 
-    # -----------------------------------------------------
-    # การ์ดสรุป
-    # -----------------------------------------------------
     col1, col2, col3 = st.columns(3)
 
     with col1:
@@ -513,9 +455,6 @@ def render_sales_page():
 
     st.write("")
 
-    # -----------------------------------------------------
-    # กราฟแนวโน้ม
-    # -----------------------------------------------------
     st.subheader("📈 แนวโน้มยอดขาย")
 
     if trend_df.empty:
@@ -560,9 +499,6 @@ def render_sales_page():
         st.pyplot(fig)
         plt.close(fig)
 
-    # -----------------------------------------------------
-    # ตารางยอดขายแยกตามสินค้า
-    # -----------------------------------------------------
     st.subheader("💰 ยอดขายแยกตามสินค้า")
 
     search_text = st.text_input(
@@ -636,27 +572,17 @@ def render_sales_page():
             },
         )
 
-    # -----------------------------------------------------
-    # ดาวน์โหลดรายงาน
-    # -----------------------------------------------------
     st.markdown("---")
     st.subheader("📄 ดาวน์โหลดรายงาน")
 
     export_df = display_df.copy()
 
-    # หมายเหตุ: แคชด้วย st.cache_data — ถ้า export_df เหมือนเดิม
-    # (เช่นผู้ใช้พิมพ์ค้นหาแล้วลบออกกลับมาค่าเดิม) จะไม่ต้อง
-    # เขียน CSV/Excel ใหม่
     csv_data = _export_to_csv_bytes(export_df)
     excel_data = _export_to_excel_bytes(export_df)
 
     download_col1, download_col2 = st.columns(2)
 
     with download_col1:
-        # หมายเหตุ: เอา on_click="ignore" ออก — on_click ต้องเป็น
-        # callable เท่านั้น ส่ง string เข้าไปจะพัง (TypeError) ทันที
-        # ที่ผู้ใช้กดปุ่มจริงๆ ไม่ต้องใส่พารามิเตอร์นี้เลยถ้าไม่มี
-        # callback ที่ต้องการรันตอนกด
         st.download_button(
             label="📥 ดาวน์โหลด CSV",
             data=csv_data,

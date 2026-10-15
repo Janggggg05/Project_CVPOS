@@ -1,0 +1,100 @@
+import sys
+
+from PySide6.QtWidgets import QApplication, QMessageBox
+
+from POS_CreateUI import MainWindow
+from POS_payment import PaymentMixin
+from POS_Sales import save_sale_to_db
+
+
+class StoreWindow(MainWindow, PaymentMixin):
+    def __init__(self):
+        super().__init__()
+        self.setup_connections()
+
+    def setup_connections(self):
+        self.pushButton_3.clicked.connect(self.confirm_sale)
+        self.pushButton_5.clicked.connect(self.payment)
+
+    def closeEvent(self, event):
+        self.camera_system.stop_camera()
+        event.accept()
+
+
+    def confirm_sale(self):
+        if self.cart_table.rowCount() == 0:
+            QMessageBox.warning(
+                self,
+                "แจ้งเตือน",
+                "กรุณาสแกนสินค้าอย่างน้อย 1 ชิ้นก่อนยืนยันการซื้อขาย",
+            )
+            return
+
+        self.sales_summary_table.load_from_cart(self.cart_table)
+
+        total = self.cart_table.total_amount()
+        total_items = self.cart_table.total_items()
+
+        self.label_2.setText(
+            f"รวมยอดสั่งซื้อ {total:,.2f} ฿"
+        )
+        self.label_4.setText(
+            f"จำนวนสินค้า {total_items} ชิ้น  |  ยอดรวมสุทธิ {total:,.2f} ฿"
+        )
+
+        self.stackedWidget.setCurrentIndex(1)
+
+
+    def payment(self):
+        total = self.cart_table.total_amount()
+
+        if total <= 0:
+            QMessageBox.warning(self, "แจ้งเตือน", "ไม่มีรายการสินค้าให้ชำระเงิน")
+            return
+
+        selected_item = self.listWidget_3.currentItem()
+        if selected_item is None:
+            QMessageBox.warning(self, "แจ้งเตือน", "กรุณาเลือกช่องทางการชำระเงินก่อน")
+            return
+
+        channel = selected_item.text()
+
+        if channel == "ชำระด้วยเงินสด":
+            record = self.Cash(total)
+        else:
+            record = self.PromptPayQR(total)
+
+        if not record:
+            return
+
+        print(f"ชำระเงินสำเร็จ: {record}")
+
+        sale_id, error = save_sale_to_db(
+            self.cart_table.cart_items(),
+            total,
+            payment_method=record.get("method", "CASH"),
+        )
+
+        if error:
+            QMessageBox.critical(
+                self,
+                "บันทึกการขายไม่สำเร็จ",
+                f"รับชำระเงินแล้ว แต่บันทึกรายการขายลงระบบไม่สำเร็จ:\n{error}\n\n"
+                "กรุณาแจ้งผู้ดูแลระบบ (รายการในตะกร้ายังไม่ถูกล้าง "
+                "สามารถกดชำระเงินซ้ำเพื่อลองบันทึกใหม่ได้)",
+            )
+            return
+
+        print(f"บันทึกการขายสำเร็จ: sale_id={sale_id}")
+
+        self.cart_table.clear_cart()
+        self.sales_summary_table.setRowCount(0)
+
+        self.stackedWidget.setCurrentIndex(0)
+
+
+if __name__ == "__main__":
+    app = QApplication(sys.argv)
+    window = StoreWindow()
+    window.showMaximized()
+    sys.exit(app.exec())

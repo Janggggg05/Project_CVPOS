@@ -1,0 +1,1 @@
+C:\WorkandProject\GitHub\Project_CVPOS\POS\tranmodel\runs\model2_20260921_193158\weights\best.pt
