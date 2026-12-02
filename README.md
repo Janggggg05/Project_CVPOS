@@ -118,4 +118,4 @@ cd POS && python POS_Storefront.py
 Python · Ultralytics YOLO (OBB + detection) · OpenCV · PySide6 / Qt · Streamlit · TiDB Cloud (MySQL) · pandas
 
 ---
-สมาชิกในทีม: ณัฐวรรณ อินทร์แหยม, จุฑารัตน์ นามกุล (B6746568) · รายวิชา ENG62 3110 Machine Learning และ ENG62 3111 Deep Learning มหาวิทยาลัยเทคโนโลยีสุรนารี
+สมาชิกในทีม: ณัฐวรรณ อินทร์แหยม, จุฑารัตน์ นามกุล · รายวิชา ENG62 3110 Machine Learning และ ENG62 3111 Deep Learning มหาวิทยาลัยเทคโนโลยีสุรนารี
