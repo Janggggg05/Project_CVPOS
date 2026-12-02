@@ -99,7 +99,7 @@ TiDB / MySQL  ──►  ราคาหลังหักโปรโมชั�
 ```bash
 cp .streamlit/secrets.example.toml .streamlit/secrets.toml   # ใส่ข้อมูลเชื่อมต่อฐานข้อมูล
 export PROMPTPAY_ID=08xxxxxxxx    # เบอร์หรือเลขประจำตัวที่ผูกพร้อมเพย์ของร้าน (Windows ใช้ set)
-export POS_CAMERA_INDEX=1         # ไม่ใส่ก็ได้ ถ้าเปิดกล้องตัวนี้ไม่ได้จะลองกล้องตัวแรกให้เอง
+export POS_CAMERA_INDEX=1         # ไม่ใส่ก็ได้ 
 
 # เว็บหลังบ้าน
 pip install -r Warehouse/requirements.txt
